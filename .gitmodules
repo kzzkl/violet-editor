@@ -1,0 +1,3 @@
+[submodule "external/violet-engine"]
+	path = external/violet-engine
+	url = https://github.com/kzzkl/violet-engine.git
