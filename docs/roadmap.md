@@ -12,9 +12,9 @@
 
 - [x] **P0-1**: Repository skeleton, `external/violet-engine` submodule, CMake/CEF fetch script, React + Dockview mock frontend (`9a70ca4`).
 - [x] **P0-2**: AI governance & external project memory (`AGENTS.md`, `.agents/skills/`, `docs/memory/`, `docs/adr/`, `docs/roadmap.md`, `scripts/verify.ps1`, `docs/memory/engine_requests.md`).
-- [ ] **P0-3**: Frontend Test & Lint Scaffolding *(recommended first step for Track A)*
+- [x] **P0-3**: Frontend Test & Lint Scaffolding *(recommended first step for Track A)*
   - **Engine Dependency**: None.
-  - **Scope**: Add `Vitest` + `ESLint` to `frontend/` with baseline unit tests (`mock_client.ts`, `editorStore.ts`, RPC types/helpers) and wire them automatically into `scripts/verify.ps1 -Frontend`.
+  - **Scope**: Add `Vitest` + `ESLint` to `frontend/` with baseline unit tests (`mock_client.ts`, `client.ts`, `editorStore.ts`) and wire them automatically into `scripts/verify.ps1 -Frontend`.
   - **Done Criteria**: `scripts/verify.ps1 -Frontend` runs `lint` + `typecheck` + `test` + `build` cleanly with zero warnings.
 
 ---

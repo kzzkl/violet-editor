@@ -2,8 +2,8 @@
 
 > **Purpose**: Single live handoff snapshot for every AI session. Read this first at session start and update it before session closeout. Keep the session log capped at the 10 most recent entries.
 
-- **Last Updated**: 2026-12-29
-- **Current Phase**: Phase 0 Complete → Active Track: **Track A (Frontend-First / Engine-Independent)**
+- **Last Updated**: 2026-12-30
+- **Current Phase**: Phase 0 Complete (`P0-1`–`P0-3`) → Active Track: **Track A (Frontend-First / Engine-Independent)**
 - **Engine Submodule Commit**: `external/violet-engine @ d9e61f415d4c66f1a634c0873a7ed0b86da40e22`
 - **Active Branch**: `main`
 
@@ -13,8 +13,8 @@
 
 - **Development Strategy**: Editor UI & standalone authoring tools advance independently on **Track A** (`docs/roadmap.md`) while engine API modifications are tracked asynchronously in `docs/memory/engine_requests.md` (`ENG-001`–`ENG-007`) for the maintainer to implement in `violet-engine`.
 - **Next Recommended Slices**:
-  1. `P0-3` — Add `Vitest` + `ESLint` to `frontend/` (gives Material Graph HLSL codegen & graph compiler fast unit tests from day one).
-  2. `FE-1` — **Material Graph Editor (MVP)** outputting Violet-native `.hlsli` fragments (`struct <name>`, `evaluate_varying`, `evaluate_surface` matching `pbr_material.hlsli`) for direct insertion into `violet-engine`.
+  1. `FE-1` — **Material Graph Editor (MVP)** outputting Violet-native `.hlsli` fragments (`struct <name>`, `evaluate_varying`, `evaluate_surface` matching `pbr_material.hlsli`) for direct insertion into `violet-engine`.
+  2. `FE-2` — Material Graph presets, `.vmat.json` persistence, custom HLSL node, and WebGL2 PBR preview.
 - **Active Blockers**: None for Track A. Track B (`P1-1`+) awaits `ENG-001`–`ENG-004` in `docs/memory/engine_requests.md`.
 
 ---
@@ -34,7 +34,7 @@ Legend: `Skeleton` = compiles/stubbed | `Mock` = works against mock data | `Part
 | Command History | `native/commands/command_history.cpp` | `Partial` | Undo/redo stack logic implemented; concrete scene/property commands & unit tests pending |
 | Frontend Workspace | `frontend/src/` | `Mock` | React 19 + Dockview workspace, 7 panels, Zustand store, and `mock_client.ts` functional in `pnpm dev:mock` |
 | Material Graph Editor | `frontend/src/material/` *(planned)* | `Not Started` | Planned in `FE-1` / `FE-2` (outputs Violet `.hlsli` snippets + optional C++ struct & WebGL2 preview) |
-| Automated Tests | `scripts/verify.ps1` | `Partial` | Governance + memory + submodule check + frontend `typecheck`/`build` wired; Vitest & ESLint next (`P0-3`) |
+| Automated Tests | `scripts/verify.ps1`, `frontend/src/**/__tests__/` | `Partial` | Governance + submodule check + frontend `lint`/`typecheck`/`test` (15 Vitest specs)/`build` live; native `CTest` (`N0-1`) & Playwright (`FE-8`) pending |
 
 ---
 
@@ -47,6 +47,11 @@ Legend: `Skeleton` = compiles/stubbed | `Mock` = works against mock data | `Part
 ---
 
 ## 4. Recent Session Log (Max 10 Entries)
+
+### 2026-12-30 — `P0-3` (Frontend Vitest + ESLint Scaffolding)
+- **Changed**: Committed `P0-2` governance/memory baseline (`3121700`); installed `vitest`, `jsdom`, `eslint`, `@eslint/js`, `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh`, and `globals` in `frontend/`; added `frontend/eslint.config.js` (strict no-`any`, `--max-warnings=0`) and `frontend/vitest.config.ts`; added 15 baseline unit tests across `mock_client.test.ts`, `client.test.ts`, and `editorStore.test.ts`; logged PowerShell `pnpm.ps1` gotcha (`P-007`).
+- **Verified**: `scripts/verify.ps1 -Frontend` (`lint`, `typecheck`, 15/15 `vitest`, `vite build`, governance & submodule checks all `[PASS]`).
+- **Next**: Start `FE-1` (Material Graph Editor MVP + Violet-native `.hlsli` codegen).
 
 ### 2026-12-29 — `P0-2b` (Async Engine Request Ledger & Dual-Track Roadmap)
 - **Changed**: Added `docs/memory/engine_requests.md` (`ENG-001`–`ENG-007` grounded in real `external/violet-engine` headers); restructured `docs/roadmap.md` into Track A (engine-independent frontend/authoring tools including Violet-native HLSL Material Graph Editor `FE-1`/`FE-2`, Command Palette `FE-3`, RDG Deep Upgrade `FE-4`, Profiler Refactor `FE-5`, Inspector Polish `FE-6`, Struct Layout Inspector `FE-7`, Playwright E2E `FE-8`) and Track B (async native/engine integration); updated `AGENTS.md`, `session-handoff/SKILL.md`, `docs/ai_guidelines.md`, `README.md`, and `scripts/verify.ps1`.

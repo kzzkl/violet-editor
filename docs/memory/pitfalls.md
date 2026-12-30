@@ -60,3 +60,10 @@
 - **Root Cause**: Default Windows shell is PowerShell 5.1, where `&&` is not a valid statement separator.
 - **Guardrail / Fix**: Prefer `scripts/verify.ps1` and PowerShell cmdlets (`;`, checking `$LASTEXITCODE`).
 - **References**: `scripts/verify.ps1`
+
+### [P-007] Windows PowerShell ExecutionPolicy blocks `pnpm.ps1`
+- **Area**: `build`
+- **Symptom**: Running bare `pnpm ...` in a default Windows PowerShell 5.1 session fails with `PSSecurityException: pnpm.ps1 cannot be loaded because running scripts is disabled on this system`.
+- **Root Cause**: PowerShell resolves `pnpm` to `pnpm.ps1` under a Restricted execution policy.
+- **Guardrail / Fix**: Invoke `pnpm.cmd` directly in ad-hoc PowerShell commands, or run `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 -Frontend`.
+- **References**: `scripts/verify.ps1`, `frontend/package.json`
