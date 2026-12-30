@@ -10,9 +10,14 @@ Cross-platform desktop editor for **Violet Engine**, built with **React + TypeSc
 - **Permissive Licensing**: MIT / BSD-3 / zlib across the entire stack
 
 See detailed docs:
+- [AGENTS.md](AGENTS.md) — Auto-loaded AI agent constitution, hard invariants, and session workflow
+- [docs/memory/status.md](docs/memory/status.md) — Live project status, module matrix, and recent session handoff log
+- [docs/memory/engine_requests.md](docs/memory/engine_requests.md) — Asynchronous modification requests for `external/violet-engine` (what, why, and sync status)
+- [docs/roadmap.md](docs/roadmap.md) — Dual-track vertical-slice roadmap (Track A frontend-first tools & Track B native integration)
+- [docs/adr/README.md](docs/adr/README.md) — Architecture Decision Records (ADRs)
 - [docs/architecture.md](docs/architecture.md) — Architecture, rendering composite pipeline, input routing, and phased roadmap
 - [docs/rpc_protocol.md](docs/rpc_protocol.md) — WebSocket JSON-RPC 2.0 protocol and schema-driven inspector specification
-- [docs/ai_guidelines.md](docs/ai_guidelines.md) — Engineering conventions and verification workflow
+- [docs/ai_guidelines.md](docs/ai_guidelines.md) — Engineering conventions, external memory rules, and verification workflow
 
 ## Quick Start
 
