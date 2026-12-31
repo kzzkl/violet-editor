@@ -31,7 +31,9 @@ Use this workflow whenever starting or completing a development slice in `violet
 
 ## Phase C — Session Closeout (Memory Synchronization)
 
-Never end a completed task without synchronizing external memory:
+> **Parallel Worker Mode Exception**: If you are executing inside a parallel worker branch/worktree (see `AGENTS.md` §5), **do not edit `docs/memory/status.md` or `docs/roadmap.md`** on your branch—instead include your summary, test results, and any newly discovered pitfalls/engine requests in your final handoff report so the integrator updates external memory conflict-free on `main`.
+
+Never end a completed single-session or integration task without synchronizing external memory:
 
 1. **Run verification**:
    ```powershell

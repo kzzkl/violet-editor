@@ -68,3 +68,17 @@ powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 -All
 ```
 
 For end-of-phase cleanup and drift checks, follow `.agents/skills/phase-audit/SKILL.md`.
+
+---
+
+## 5. Parallel Branch & Worktree Protocol (Multi-Agent)
+
+When running 2–3 AI agents in parallel on independent slices:
+
+1. **Isolated Worktree per Agent**: Never share a working directory. Create an isolated worktree & slice branch (`feat/<slice-id>-<slug>`) via `scripts/worktree.ps1` (or isolated subagent `Workspace: "share"`):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts/worktree.ps1 -Action New -Slice fe-4 -Slug rdg-upgrade
+   ```
+2. **Disjoint File Ownership**: Only parallelize slices with non-overlapping owned directories (e.g., `FE-2` in `material/`, `FE-4` in `rdg/`, `FE-5` in `profiler/`). If multiple slices need shared contract/dependency changes (`types.ts`, `package.json`), land that small commit on `main` first before fanning out.
+3. **Single-Writer Memory Rule**: Parallel worker branches must **not** edit `docs/memory/status.md` or `docs/roadmap.md` (report slice summary, test counts, and any new pitfalls/engine requests back to the integrator instead). The integrator updates external memory once per merged slice on `main`.
+4. **Sequential Green Integration**: Never push parallel worker branches straight to `main`. Rebase/merge one branch at a time into `main`, run `scripts/verify.ps1`, update external memory, then clean up with `scripts/worktree.ps1 -Action Remove -Slice <id> -DeleteBranch`.
