@@ -38,7 +38,7 @@ All slices in Track A run cleanly in `frontend/` (`pnpm dev:mock` + Vitest) and 
       3. One-click **Copy HLSL** and **Export `.hlsli`**.
   - **Done Criteria**: Vitest suite verifies deterministic HLSL generation, cycle/type errors, and constant layout across sample graphs; panel works smoothly inside Dockview with zero TypeScript errors.
 
-- [ ] **FE-2**: Material Graph Editor (Pro) — Presets, `.vmat.json` Persistence, Custom HLSL Node & WebGL2 PBR Preview
+- [x] **FE-2**: Material Graph Editor (Pro) — Presets, `.vmat.json` Persistence, Custom HLSL Node & WebGL2 PBR Preview
   - **Engine Dependency**: None.
   - **Scope**:
     - Save/load material graphs as `.vmat.json` (download/upload + LocalStorage autosave) and built-in starter presets (*Standard PBR*, *Emissive Fresnel Rim*, *Alpha Cutoff Dissolve*, *Triplanar Detail*).
@@ -55,7 +55,7 @@ All slices in Track A run cleanly in `frontend/` (`pnpm dev:mock` + Vitest) and 
     - Real local undo/redo command stack in Mock mode + collapsible **History Panel** showing action labels.
   - **Done Criteria**: Every panel can be closed and reopened via Command Palette; shortcuts respect focused text inputs (no hijacking typing); unit tests cover command registry and undo/redo history.
 
-- [ ] **FE-4**: RDG Visualizer Deep Upgrade & Offline JSON Snapshot Import/Export
+- [x] **FE-4**: RDG Visualizer Deep Upgrade & Offline JSON Snapshot Import/Export
   - **Engine Dependency**: None (works with mock data AND manually exported RDG JSON files before `ENG-006` lands).
   - **Scope**:
     - Replace the naive `% 3` grid layout in `RdgGraphPanel` with layered topological DAG auto-layout (respecting pass execution order & groups).
@@ -64,7 +64,7 @@ All slices in Track A run cleanly in `frontend/` (`pnpm dev:mock` + Vitest) and 
     - **Import / Export RDG JSON** button so the user can drop in a JSON dump from `violet-engine` anytime before live WebSocket RPC is hooked up.
   - **Done Criteria**: DAG layout & lifetime span computation covered by Vitest; importing a sample RDG JSON renders cleanly with clear schema validation errors on malformed input.
 
-- [ ] **FE-5**: GPU Profiler High-Frequency Architecture Refactor & Interactive Flamegraph
+- [x] **FE-5**: GPU Profiler High-Frequency Architecture Refactor & Interactive Flamegraph
   - **Engine Dependency**: None (uses mock frame stream + Chrome Trace JSON import/export).
   - **Scope**:
     - Refactor `profiler.frame` handling out of Zustand React state (`editorStore.ts`) into a non-reactive ring buffer + `Canvas 2D` renderer (strictly enforcing `P-005` / Hard Invariant #4 so 60Hz frames trigger zero React re-renders).

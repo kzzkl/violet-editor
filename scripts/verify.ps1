@@ -91,7 +91,11 @@ if (Test-Path $StatusPath) {
 # 2. Engine Submodule Isolation Check (ADR-0003)
 Write-Step "Checking external/violet-engine submodule boundary (ADR-0003)"
 $EngineDir = Join-Path $RepoRoot "external/violet-engine"
-if (Test-Path $EngineDir) {
+# WHY: In isolated git worktrees where submodules are not initialized, external/violet-engine
+# exists as an empty directory without a .git marker; running `git -C $EngineDir` would walk
+# upward to the parent worktree and falsely flag frontend/ edits as a dirty submodule (P-009).
+$EngineGitMarker = Join-Path $EngineDir ".git"
+if (Test-Path $EngineGitMarker) {
     $EngineStatus = @(git -C $EngineDir status --porcelain 2>&1)
     if ($LASTEXITCODE -ne 0) {
         Write-Warn "Could not inspect git status inside external/violet-engine: $($EngineStatus -join ' ')"
@@ -105,7 +109,7 @@ if (Test-Path $EngineDir) {
         Write-Pass "external/violet-engine working tree is clean."
     }
 } else {
-    Write-Warn "external/violet-engine directory not found; run 'git submodule update --init --recursive'."
+    Write-Warn "external/violet-engine submodule is not initialized in this working tree (expected for frontend-only worktrees); skipping engine dirty check."
 }
 
 # 3. Frontend Verification

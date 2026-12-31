@@ -2,8 +2,8 @@
 
 > **Purpose**: Single live handoff snapshot for every AI session. Read this first at session start and update it before session closeout. Keep the session log capped at the 10 most recent entries.
 
-- **Last Updated**: 2026-12-30
-- **Current Phase**: Phase 0 Complete (`P0-1`–`P0-3`) → Active Track: **Track A (Frontend-First / Engine-Independent)**
+- **Last Updated**: 2026-12-31
+- **Current Phase**: Phase 0 Complete → Active Track: **Track A** (`FE-1`, `FE-2`, `FE-4`, `FE-5` complete)
 - **Engine Submodule Commit**: `external/violet-engine @ d9e61f415d4c66f1a634c0873a7ed0b86da40e22`
 - **Active Branch**: `main`
 
@@ -12,9 +12,11 @@
 ## 1. Current Focus & Next Recommended Slice
 
 - **Development Strategy**: Editor UI & standalone authoring tools advance independently on **Track A** (`docs/roadmap.md`) while engine API modifications are tracked asynchronously in `docs/memory/engine_requests.md` (`ENG-001`–`ENG-007`) for the maintainer to implement in `violet-engine`.
-- **Next Recommended Slices**:
-  1. `FE-2` — Material Graph Editor (Pro): `.vmat.json` persistence, 4 starter presets, Custom HLSL node, node search popup, graph undo/redo, and WebGL2 PBR preview.
-  2. `FE-3` — Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), workspace layout presets, and local undo/redo history panel.
+- **Next Recommended Slices** (next clean parallelizable Track A batch):
+  1. `FE-3` — Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), workspace layout presets, and local undo/redo history panel.
+  2. `FE-6` — Scene Hierarchy & Schema Inspector polish + RPC contract drift checker.
+  3. `FE-7` — Shader Constant Buffer / Material Struct Layout Inspector (`HLSL` ↔ `C++` 16-byte/std430 alignment visualizer).
+  4. `FE-Audit` — End-of-milestone architecture & entropy audit (`.agents/skills/phase-audit/SKILL.md`), followed by `FE-8` (Playwright E2E smoke suite).
 - **Active Blockers**: None for Track A. Track B (`P1-1`+) awaits `ENG-001`–`ENG-004` in `docs/memory/engine_requests.md`.
 
 ---
@@ -32,21 +34,32 @@ Legend: `Skeleton` = compiles/stubbed | `Mock` = works against mock data | `Part
 | RPC Server | `native/bridge/rpc_server.cpp` | `Partial` | Thread-safe queue + main-thread JSON-RPC 2.0 dispatch implemented; `IXWebSocket` transport pending (`P2-1`) |
 | Schema Registry | `native/bridge/schema_registry.cpp` | `Partial` | `serialize_component_schema` implemented; ECS/render-feature bindings pending (`P2-2`) |
 | Command History | `native/commands/command_history.cpp` | `Partial` | Undo/redo stack logic implemented; concrete scene/property commands & unit tests pending |
-| Frontend Workspace | `frontend/src/` | `Mock` | React 19 + Dockview workspace, 8 panels (incl. Material Editor), Zustand store, and `mock_client.ts` functional in `pnpm dev:mock` |
-| Material Graph Editor | `frontend/src/material/`, `frontend/src/panels/MaterialEditorPanel.tsx` | `Live` | `FE-1` MVP live: 27-node `@xyflow/react` graph (reducer state preserving `measured` + full edge reconnect/disconnect), deterministic Violet `.hlsli` / `evaluate_surface` / C++ `material_instance<Constant>` codegen, Copy/Export, 14 Vitest specs; `FE-2` next |
-| Automated Tests | `scripts/verify.ps1`, `frontend/src/**/__tests__/` | `Partial` | Governance + submodule check + frontend `lint`/`typecheck`/`test` (29 Vitest specs)/`build` live; native `CTest` (`N0-1`) & Playwright (`FE-8`) pending |
+| Frontend Workspace | `frontend/src/` | `Mock` | React 19 + Dockview workspace, 8 panels (incl. Material Editor Pro, RDG Visualizer, Canvas 2D Profiler), Zustand store, and `mock_client.ts` functional in `pnpm dev:mock` |
+| Material Graph Editor | `frontend/src/material/`, `frontend/src/panels/MaterialEditorPanel.tsx` | `Live` | `FE-1` + `FE-2` live: 28-node `@xyflow/react` graph, 4 PBR presets, `.vmat.json` I/O + autosave, `custom_hlsl` node, Violet `.hlsli`/C++ codegen, GLSL ES 3.00 WebGL2 PBR sphere/cube preview, Quick Add popup, graph Undo/Redo |
+| RDG Visualizer | `frontend/src/rdg/`, `frontend/src/panels/RdgGraphPanel.tsx` | `Live` | `FE-4` live: layered topological DAG layout, cycle resilience, upstream/downstream & resource dependency highlighting, Queue/Heatmap modes, Resource Lifetime & Aliasing Lanes view, offline `.rdg.json` import/export |
+| GPU Profiler | `frontend/src/profiler/`, `frontend/src/panels/ProfilerPanel.tsx` | `Live` | `FE-5` live: non-reactive 240-frame `ProfilerRingBuffer` + `profilerStream` (0 per-frame Zustand re-renders), HiDPI Canvas 2D timeline & zoom/pan flamegraph, Pin A/B + Worst Spike compare, Chrome Trace & Violet JSON import/export |
+| Automated Tests | `scripts/verify.ps1`, `frontend/src/**/__tests__/` | `Partial` | Governance + worktree-safe submodule check + frontend `lint`/`typecheck`/`test` (19 files / 92 Vitest specs)/`build` live; native `CTest` (`N0-1`) & Playwright (`FE-8`) pending |
 
 ---
 
 ## 3. Open Decisions & Backlog
 
 - [ ] Track `ENG-001`–`ENG-007` status in `docs/memory/engine_requests.md` as maintainer updates `violet-engine`.
-- [ ] **Known Hygiene Debt (`FE-5`)**: `frontend/src/stores/editorStore.ts` currently pushes `profiler.frame` into Zustand state; move to a non-reactive ring buffer + Canvas 2D renderer to satisfy `P-005` / Hard Invariant #4.
+- [x] ~~**Known Hygiene Debt (`FE-5`)**~~ — Resolved in `b1df768`: `profiler.frame` now flows into non-reactive `profilerStream` / `ProfilerRingBuffer` with zero per-frame Zustand/React churn (`P-005`, `INV-007`).
 - [ ] Decide single-source-of-truth mechanism for JSON-RPC contract (drift check in `FE-6` vs. JSON Schema codegen) before Phase 2 expands RPC methods.
 
 ---
 
 ## 4. Recent Session Log (Max 10 Entries)
+
+### 2026-12-31 — `FE-2` + `FE-4` + `FE-5` (Parallel Multi-Agent Batch & Worktree Protocol)
+- **Changed**: Added Parallel Branch & Worktree Protocol (`AGENTS.md` §5, `scripts/worktree.ps1`, `37736a8`). Executed 3 isolated shared-worktree subagents in parallel with zero file overlap and sequentially integrated all 3 branches onto `main`:
+  - `FE-4` (`bdff773`, +27 tests): Layered topological RDG DAG layout, upstream/downstream & resource dependency highlighting, Queue/Heatmap modes, Resource Lifetime & Aliasing Lanes view, offline `.rdg.json` import/export.
+  - `FE-5` (`b1df768`, +20 tests): Non-reactive `ProfilerRingBuffer` & `profilerStream` decoupling `editorStore.ts` / `EditorShell.tsx` / `ViewportPanel.tsx` (0 per-frame Zustand updates), Canvas 2D frame timeline & zoom/pan flamegraph, Pin A/B + Worst Spike diff, Chrome Trace JSON I/O.
+  - `FE-2` (`60b8e38`, +16 tests): Material Editor Pro — `.vmat.json` serialization + autosave, 4 PBR presets, `custom_hlsl` node, GLSL ES 3.00 WebGL2 PBR preview canvas, Quick Add popup, graph Undo/Redo preserving `measured`.
+  - Fixed `scripts/verify.ps1` worktree uninitialized-submodule false positive (`P-009`), recorded `P-009` and `INV-007`.
+- **Verified**: `scripts/verify.ps1 -Frontend` (`lint`, `typecheck`, 19 files / 92 Vitest specs, `vite build`, governance & submodule checks all `[PASS]`).
+- **Next**: Start next parallelizable Track A batch (`FE-3` Command Palette + `FE-6` Inspector/Hierarchy + `FE-7` Struct Layout Inspector) or run `FE-Audit`.
 
 ### 2026-12-30 — `FE-1` (Material Graph Editor MVP & Violet-Native HLSL Codegen)
 - **Changed**: Built pure TypeScript material graph model, 27-node catalog, default PBR graph, and deterministic Violet-native compiler (`frontend/src/material/{types,nodeRegistry,defaultGraph,compiler}.ts`) with typed sockets (`float`/`float2`/`float3`/`float4`/`texture2d`), cycle detection, dead-node pruning, scalar/vector casting, WPO vertex-stage mip-0 texture sampling, constant byte-offset layout, and 3 codegen modes (`Full .hlsli`, `evaluate_surface`, companion C++ `material_instance<Constant>`). Added reducer-backed `MaterialEditorPanel` + `MaterialFlowNode` (preserving `@xyflow/react` v12 `measured` dimensions to eliminate drag flicker [`P-008`], plus drag-off/double-click/right-click/Delete edge disconnection), Dockview integration in `EditorShell.tsx` (layout `v2` + toolbar shortcut), and 14 Vitest specs (11 compiler + 3 flow-state regression tests).

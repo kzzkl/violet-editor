@@ -72,5 +72,12 @@
 - **Area**: `frontend`
 - **Symptom**: Dragging nodes or scrubbing inline numeric sliders causes all nodes and edges in `@xyflow/react` to flash invisible every frame; edges also cannot be selected/deleted when `onEdgesChange` omits `select` changes.
 - **Root Cause**: `@xyflow/react` v12 stores DOM dimensions in `node.measured` via `dimensions` `NodeChange` events and renders nodes with `visibility: hidden` (and hides connected edges) whenever `nodeHasDimensions(node)` is false. Rebuilding fresh `Node[]` arrays from a separate graph state without preserving `measured` (or filtering out `dimensions` changes) wipes `measured` on every state update.
-- **Guardrail / Fix**: Store ReactFlow `nodes`/`edges` directly and route all `onNodesChange` / `onEdgesChange` events through `applyNodeChanges` / `applyEdgeChanges`, spreading `...node` when updating `data.params` so `measured` and `selected` are preserved.
-- **References**: `frontend/src/panels/material/materialFlowState.ts`, `frontend/src/panels/MaterialEditorPanel.tsx`
+- **Guardrail / Fix**: Store ReactFlow `nodes`/`edges` directly and route all `onNodesChange` / `onEdgesChange` events through `applyNodeChanges` / `applyEdgeChanges`, spreading `...node` when updating `data.params` so `measured` and `selected` are preserved. When implementing Undo/Redo snapshots, merge live `node.measured` from mounted nodes (falling back to snapshot `measured` for resurrected nodes) and coalesce continuous `dragging: true -> false` moves into a single history step. Also set `panActivationKeyCode={null}` if binding `Space` to a canvas Quick Add popup (otherwise ReactFlow intercepts `Space` for panning).
+- **References**: `frontend/src/panels/material/materialFlowState.ts`, `frontend/src/panels/MaterialEditorPanel.tsx`, `frontend/src/panels/rdg/rdgFlowState.ts`
+
+### [P-009] Uninitialized submodule directory inside a Git worktree triggers false-positive dirty check
+- **Area**: `build`
+- **Symptom**: Running `scripts/verify.ps1` inside a parallel Git worktree (where `external/violet-engine` was not initialized) fails the submodule boundary check while the agent has uncommitted edits in `frontend/`.
+- **Root Cause**: `git worktree add` creates an empty `external/violet-engine/` directory with no `.git` marker. Running `git -C external/violet-engine status --porcelain` walks upward to the parent worktree repository and reports the worker's own `frontend/` changes as dirty submodule files.
+- **Guardrail / Fix**: Always check `Test-Path (Join-Path $EngineDir ".git")` before running `git -C $EngineDir status` (enforced in `scripts/verify.ps1`).
+- **References**: `scripts/verify.ps1`, `scripts/worktree.ps1`
