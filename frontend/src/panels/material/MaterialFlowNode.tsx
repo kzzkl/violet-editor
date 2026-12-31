@@ -2,8 +2,21 @@ import React, { memo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { X } from 'lucide-react';
 import { Color3Input, DragNumberInput, Vec3Input } from '@/components/controls/PropertyControls';
-import { CATEGORY_META, getNodeDefinition, SOCKET_COLORS } from '@/material/nodeRegistry';
-import type { MaterialNodeParams, SamplerPreset, SocketType } from '@/material/types';
+import {
+  CATEGORY_META,
+  SOCKET_COLORS,
+  getEffectiveCustomInputs,
+  getNodeDefinition,
+  getNodeInputs,
+  getNodeOutputs,
+} from '@/material/nodeRegistry';
+import type {
+  CustomHlslInputDef,
+  MaterialNodeParams,
+  NumericSocketType,
+  SamplerPreset,
+  SocketType,
+} from '@/material/types';
 import type { MaterialFlowNodeType } from './materialFlowState';
 import { useMaterialNodeContext } from './MaterialNodeContext';
 
@@ -22,6 +35,13 @@ const SAMPLER_OPTIONS: Array<{ value: SamplerPreset; label: string }> = [
   { value: 'point_clamp', label: 'Point Clamp' },
 ];
 
+const NUMERIC_TYPE_OPTIONS: Array<{ value: NumericSocketType; label: string }> = [
+  { value: 'float', label: 'float' },
+  { value: 'float2', label: 'float2' },
+  { value: 'float3', label: 'float3' },
+  { value: 'float4', label: 'float4' },
+];
+
 const MaterialFlowNodeComponent: React.FC<NodeProps<MaterialFlowNodeType>> = ({
   id,
   data,
@@ -30,8 +50,11 @@ const MaterialFlowNodeComponent: React.FC<NodeProps<MaterialFlowNodeType>> = ({
   const { prunedNodeIds, errorNodeIds, onUpdateParams, onDeleteNode, onDisconnectInput } =
     useMaterialNodeContext();
   const def = getNodeDefinition(data.kind);
+  const inputs = getNodeInputs(data);
+  const outputs = getNodeOutputs(data);
   const category = CATEGORY_META[def.category];
   const isOutput = data.kind === 'pbr_output';
+  const isCustomHlsl = data.kind === 'custom_hlsl';
   const isPruned = prunedNodeIds.has(id);
   const hasError = errorNodeIds.has(id);
 
@@ -233,17 +256,95 @@ const MaterialFlowNodeComponent: React.FC<NodeProps<MaterialFlowNodeType>> = ({
           />
         );
 
+      case 'custom_hlsl': {
+        const customInputs = getEffectiveCustomInputs(p);
+        const updatePin = (index: number, patch: Partial<CustomHlslInputDef>) => {
+          const next = customInputs.map((pin, i) => (i === index ? { ...pin, ...patch } : pin));
+          update({ customInputs: next });
+        };
+
+        return (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-[1fr_72px] gap-1">
+              <input
+                type="text"
+                value={p.customFnName ?? 'custom_expr'}
+                onChange={(e) => update({ customFnName: e.target.value })}
+                placeholder="fn_name"
+                aria-label="Custom HLSL function name"
+                className="h-5 px-1.5 rounded bg-[#111116] border border-zinc-700/80 text-[10px] font-mono text-pink-200 outline-none focus:border-violet-500"
+              />
+              <select
+                value={p.customOutputType ?? 'float3'}
+                onChange={(e) =>
+                  update({ customOutputType: e.target.value as NumericSocketType })
+                }
+                aria-label="Custom HLSL output type"
+                className="h-5 px-1 rounded bg-[#111116] border border-zinc-700/80 text-[10px] font-mono text-zinc-200 outline-none focus:border-violet-500"
+              >
+                {NUMERIC_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1">
+              {customInputs.map((pin, idx) => (
+                <div key={pin.id} className="flex items-center gap-0.5">
+                  <input
+                    type="text"
+                    value={pin.name}
+                    onChange={(e) => updatePin(idx, { name: e.target.value })}
+                    aria-label={`Input ${pin.id} name`}
+                    className="w-full min-w-0 h-4 px-1 rounded bg-[#111116] border border-zinc-800 text-[9px] font-mono text-zinc-200 outline-none focus:border-violet-500"
+                  />
+                  <select
+                    value={pin.type}
+                    onChange={(e) =>
+                      updatePin(idx, { type: e.target.value as NumericSocketType })
+                    }
+                    aria-label={`Input ${pin.id} type`}
+                    className="h-4 px-0.5 rounded bg-[#111116] border border-zinc-800 text-[9px] font-mono text-zinc-400 outline-none focus:border-violet-500"
+                  >
+                    {NUMERIC_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {SOCKET_SHORT_LABEL[opt.value]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
+            </div>
+
+            <textarea
+              rows={3}
+              spellCheck={false}
+              value={p.customCode ?? ''}
+              onChange={(e) => update({ customCode: e.target.value })}
+              onKeyDown={(e) => e.stopPropagation()}
+              placeholder="a * b  (or body with return ...;)"
+              aria-label="Custom HLSL code"
+              className="nodrag nopan nowheel w-full p-1.5 rounded bg-[#0e0e13] border border-zinc-700/80 text-[10px] leading-snug font-mono text-zinc-100 outline-none focus:border-violet-500 resize-y"
+            />
+          </div>
+        );
+      }
+
       default:
         return null;
     }
   };
 
   const paramEditor = renderParamEditor();
-  const rowCount = Math.max(def.inputs.length, def.outputs.length);
+  const rowCount = Math.max(inputs.length, outputs.length);
 
   return (
     <div
-      className={`min-w-[205px] max-w-[250px] rounded-md bg-[#1b1b22] border text-zinc-100 shadow-lg transition-opacity ${
+      className={`${
+        isCustomHlsl ? 'min-w-[250px] max-w-[300px]' : 'min-w-[205px] max-w-[250px]'
+      } rounded-md bg-[#1b1b22] border text-zinc-100 shadow-lg transition-opacity ${
         hasError
           ? 'border-rose-500 ring-1 ring-rose-500/40'
           : selected
@@ -292,8 +393,8 @@ const MaterialFlowNodeComponent: React.FC<NodeProps<MaterialFlowNodeType>> = ({
       {rowCount > 0 && (
         <div className="py-1.5 space-y-1">
           {Array.from({ length: rowCount }).map((_, idx) => {
-            const inp = def.inputs[idx];
-            const out = def.outputs[idx];
+            const inp = inputs[idx];
+            const out = outputs[idx];
             return (
               <div
                 key={`${inp?.id ?? ''}_${out?.id ?? ''}_${idx}`}

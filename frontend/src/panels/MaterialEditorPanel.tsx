@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   Background,
   Controls,
@@ -9,6 +9,7 @@ import {
   type EdgeChange,
   type NodeChange,
   type NodeTypes,
+  type ReactFlowInstance,
 } from '@xyflow/react';
 import {
   AlertCircle,
@@ -18,13 +19,33 @@ import {
   Code2,
   Copy,
   Download,
+  Eye,
+  EyeOff,
+  FileDown,
+  FileUp,
   PanelLeft,
   Plus,
+  Redo2,
   RotateCcw,
   Search,
+  Sparkles,
+  Undo2,
   Unlink,
+  X,
 } from 'lucide-react';
+import { compileMaterialGraphToGlsl } from '@/material/glslCompiler';
 import { CATEGORY_META, NODE_CATALOG } from '@/material/nodeRegistry';
+import {
+  MATERIAL_PRESETS,
+  getMaterialPreset,
+  type MaterialPresetId,
+} from '@/material/presets';
+import {
+  loadMaterialGraphFromStorage,
+  parseMaterialGraphJson,
+  saveMaterialGraphToStorage,
+  serializeMaterialGraph,
+} from '@/material/serialization';
 import type {
   CodegenMode,
   MaterialNodeKind,
@@ -34,11 +55,15 @@ import type {
 import { MaterialFlowNode } from './material/MaterialFlowNode';
 import {
   createInitialMaterialEditorState,
+  flowToMaterialGraph,
   isValidMaterialConnection,
   materialEditorReducer,
   type MaterialFlowNodeType,
 } from './material/materialFlowState';
 import { MaterialNodeContext, type MaterialNodeContextValue } from './material/MaterialNodeContext';
+import { MaterialPreviewCanvas } from './material/MaterialPreviewCanvas';
+import { NodeSearchPopup } from './material/NodeSearchPopup';
+import { isEditableEventTarget } from './material/nodeSearch';
 
 const NODE_TYPES: NodeTypes = {
   materialNode: MaterialFlowNode,
@@ -52,8 +77,8 @@ const CODEGEN_TABS: Array<{ mode: CodegenMode; label: string }> = [
   { mode: 'cpp_header', label: 'C++ Header' },
 ];
 
-function downloadTextFile(filename: string, content: string): void {
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
+  const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -62,21 +87,55 @@ function downloadTextFile(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+function initMaterialEditorState() {
+  const saved = loadMaterialGraphFromStorage();
+  return createInitialMaterialEditorState(saved ?? undefined);
+}
+
+interface QuickAddState {
+  anchor: { x: number; y: number };
+  flowPosition: { x: number; y: number };
+}
+
 export const MaterialEditorPanel: React.FC = () => {
-  const [state, dispatch] = useReducer(
-    materialEditorReducer,
-    undefined,
-    createInitialMaterialEditorState,
-  );
+  const [state, dispatch] = useReducer(materialEditorReducer, undefined, initMaterialEditorState);
   const [codegenMode, setCodegenMode] = useState<CodegenMode>('full_hlsli');
   const [paletteOpen, setPaletteOpen] = useState(true);
+  const [previewOpen, setPreviewOpen] = useState(true);
   const [paletteQuery, setPaletteQuery] = useState('');
   const [copied, setCopied] = useState(false);
+  const [selectedPreset, setSelectedPreset] = useState<MaterialPresetId | ''>('');
+  const [ioNotice, setIoNotice] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
+  const [quickAdd, setQuickAdd] = useState<QuickAddState | null>(null);
+
+  const panelRootRef = useRef<HTMLDivElement | null>(null);
+  const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const rfInstanceRef = useRef<ReactFlowInstance<MaterialFlowNodeType, Edge> | null>(null);
 
   // Tracks whether an edge drag-reconnect landed on a valid handle; if dropped on empty canvas, disconnect it.
   const edgeReconnectSuccessfulRef = useRef(true);
 
-  const { materialName, nodes, edges, compileResult } = state;
+  const { materialName, nodes, edges, compileResult, past, future, dragSnapshot } = state;
+
+  const currentGraph = useMemo(
+    () => flowToMaterialGraph(materialName, nodes, edges),
+    [materialName, nodes, edges],
+  );
+
+  // Debounced LocalStorage autosave (skip mid-drag ticks to keep canvas interactions stutter-free).
+  useEffect(() => {
+    if (dragSnapshot !== null) return;
+    const timer = window.setTimeout(() => {
+      saveMaterialGraphToStorage(currentGraph);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [currentGraph, dragSnapshot]);
+
+  const glslResult = useMemo(
+    () => (previewOpen ? compileMaterialGraphToGlsl(currentGraph) : null),
+    [previewOpen, currentGraph],
+  );
 
   const errorNodeIds = useMemo(() => {
     const ids = new Set<string>();
@@ -161,13 +220,125 @@ export const MaterialEditorPanel: React.FC = () => {
     dispatch({ type: 'REMOVE_EDGE', edgeId: edge.id });
   }, []);
 
-  const handleAddNode = useCallback((kind: MaterialNodeKind) => {
-    dispatch({ type: 'ADD_NODE', kind });
+  const handleAddNode = useCallback(
+    (kind: MaterialNodeKind, position?: { x: number; y: number }) => {
+      dispatch({ type: 'ADD_NODE', kind, position });
+    },
+    [],
+  );
+
+  const scheduleFitView = useCallback(() => {
+    window.requestAnimationFrame(() => {
+      rfInstanceRef.current?.fitView({ padding: 0.16, duration: 180 });
+    });
   }, []);
 
   const handleResetDefault = useCallback(() => {
     dispatch({ type: 'RESET_DEFAULT' });
+    setSelectedPreset('');
+    setIoNotice(null);
+    scheduleFitView();
+  }, [scheduleFitView]);
+
+  const handleSelectPreset = useCallback(
+    (presetId: MaterialPresetId | '') => {
+      if (!presetId) return;
+      const preset = getMaterialPreset(presetId);
+      dispatch({ type: 'LOAD_GRAPH', graph: preset.createGraph(), recordHistory: true });
+      setSelectedPreset(preset.id);
+      setIoNotice({ kind: 'info', message: `Loaded preset "${preset.label}".` });
+      scheduleFitView();
+    },
+    [scheduleFitView],
+  );
+
+  const handleExportVmat = useCallback(() => {
+    const json = serializeMaterialGraph(currentGraph);
+    downloadTextFile(`${compileResult.materialName}.vmat.json`, json, 'application/json;charset=utf-8');
+    setIoNotice({ kind: 'info', message: `Exported ${compileResult.materialName}.vmat.json.` });
+  }, [compileResult.materialName, currentGraph]);
+
+  const handleImportVmatFile = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = parseMaterialGraphJson(text);
+        if (!parsed.ok) {
+          setIoNotice({ kind: 'error', message: `Import failed: ${parsed.error}` });
+          return;
+        }
+        dispatch({ type: 'LOAD_GRAPH', graph: parsed.graph, recordHistory: true });
+        setSelectedPreset('');
+        setIoNotice({ kind: 'info', message: `Imported "${file.name}".` });
+        scheduleFitView();
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : 'Unable to read file.';
+        setIoNotice({ kind: 'error', message: `Import failed: ${detail}` });
+      }
+    },
+    [scheduleFitView],
+  );
+
+  const openQuickAddAtClientPoint = useCallback((clientX: number, clientY: number) => {
+    const wrapper = canvasWrapperRef.current;
+    if (!wrapper) return;
+    const rect = wrapper.getBoundingClientRect();
+    const popupWidth = 264;
+    const popupHeight = 300;
+    const relX = Math.max(8, Math.min(clientX - rect.left, Math.max(8, rect.width - popupWidth)));
+    const relY = Math.max(8, Math.min(clientY - rect.top, Math.max(8, rect.height - popupHeight)));
+
+    const flowPosition = rfInstanceRef.current
+      ? rfInstanceRef.current.screenToFlowPosition({ x: clientX, y: clientY })
+      : { x: relX, y: relY };
+
+    setQuickAdd({ anchor: { x: relX, y: relY }, flowPosition });
   }, []);
+
+  const handlePaneContextMenu = useCallback(
+    (event: MouseEvent | React.MouseEvent) => {
+      event.preventDefault();
+      openQuickAddAtClientPoint(event.clientX, event.clientY);
+    },
+    [openQuickAddAtClientPoint],
+  );
+
+  const handlePanelKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (isEditableEventTarget(e.target)) return;
+
+      const mod = e.ctrlKey || e.metaKey;
+      const keyLower = e.key.toLowerCase();
+
+      if (mod && keyLower === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        dispatch({ type: 'UNDO' });
+        return;
+      }
+      if ((mod && keyLower === 'z' && e.shiftKey) || (mod && keyLower === 'y')) {
+        e.preventDefault();
+        dispatch({ type: 'REDO' });
+        return;
+      }
+
+      if (e.code === 'Space' && !mod && !e.altKey) {
+        e.preventDefault();
+        const wrapper = canvasWrapperRef.current;
+        if (!wrapper) return;
+        const rect = wrapper.getBoundingClientRect();
+        openQuickAddAtClientPoint(rect.left + rect.width * 0.45, rect.top + rect.height * 0.35);
+      }
+    },
+    [openQuickAddAtClientPoint],
+  );
+
+  const handleQuickAddSelect = useCallback(
+    (kind: MaterialNodeKind) => {
+      handleAddNode(kind, quickAdd?.flowPosition);
+      setQuickAdd(null);
+    },
+    [handleAddNode, quickAdd],
+  );
 
   const selectedEdgeCount = useMemo(
     () => edges.reduce((acc, edge) => acc + (edge.selected ? 1 : 0), 0),
@@ -218,10 +389,30 @@ export const MaterialEditorPanel: React.FC = () => {
   const codeLines = useMemo(() => activeCode.replace(/\n$/, '').split('\n'), [activeCode]);
 
   return (
-    <div className="flex flex-col w-full h-full bg-[#141418] text-zinc-100 select-none">
+    <div
+      ref={panelRootRef}
+      tabIndex={-1}
+      onKeyDown={handlePanelKeyDown}
+      className="flex flex-col w-full h-full bg-[#141418] text-zinc-100 select-none outline-none"
+    >
+      {/* Hidden file input for .vmat.json import */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".vmat.json,.json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            void handleImportVmatFile(file);
+          }
+          e.target.value = '';
+        }}
+      />
+
       {/* Top Toolbar */}
-      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-zinc-800 bg-[#17171d] shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 border-b border-zinc-800 bg-[#17171d] shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={() => setPaletteOpen((v) => !v)}
@@ -236,15 +427,76 @@ export const MaterialEditorPanel: React.FC = () => {
             Nodes
           </button>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <span className="text-[11px] text-zinc-400">Material:</span>
             <input
               type="text"
               value={materialName}
               onChange={(e) => dispatch({ type: 'SET_MATERIAL_NAME', name: e.target.value })}
-              className="w-44 h-6 px-2 rounded bg-[#111116] border border-zinc-700/80 text-[11px] font-mono text-zinc-100 outline-none focus:border-violet-500"
+              className="w-36 h-6 px-2 rounded bg-[#111116] border border-zinc-700/80 text-[11px] font-mono text-zinc-100 outline-none focus:border-violet-500"
               aria-label="Material struct name"
             />
+          </div>
+
+          <div className="flex items-center gap-1">
+            <Sparkles className="w-3 h-3 text-violet-400 shrink-0" />
+            <select
+              value={selectedPreset}
+              onChange={(e) => handleSelectPreset(e.target.value as MaterialPresetId | '')}
+              aria-label="Material preset"
+              className="h-6 px-1.5 rounded bg-[#111116] border border-zinc-700/80 text-[11px] text-zinc-200 outline-none focus:border-violet-500 cursor-pointer"
+            >
+              <option value="">Presets...</option>
+              {MATERIAL_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-0.5 pl-1 border-l border-zinc-800">
+            <button
+              type="button"
+              onClick={() => dispatch({ type: 'UNDO' })}
+              disabled={past.length === 0}
+              title="Undo (Ctrl+Z)"
+              aria-label="Undo"
+              className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed text-zinc-200 cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => dispatch({ type: 'REDO' })}
+              disabled={future.length === 0}
+              title="Redo (Ctrl+Shift+Z / Ctrl+Y)"
+              aria-label="Redo"
+              className="p-1 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-35 disabled:cursor-not-allowed text-zinc-200 cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 pl-1 border-l border-zinc-800">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Import .vmat.json graph"
+              className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 cursor-pointer"
+            >
+              <FileUp className="w-3 h-3" />
+              Import
+            </button>
+            <button
+              type="button"
+              onClick={handleExportVmat}
+              title="Export .vmat.json graph"
+              className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 cursor-pointer"
+            >
+              <FileDown className="w-3 h-3" />
+              .vmat.json
+            </button>
           </div>
 
           {selectedEdgeCount > 0 && (
@@ -270,7 +522,7 @@ export const MaterialEditorPanel: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {compileResult.ok ? (
             <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono">
               <CheckCircle2 className="w-3 h-3" />
@@ -282,6 +534,20 @@ export const MaterialEditorPanel: React.FC = () => {
               {errorCount} Error{errorCount === 1 ? '' : 's'}
             </span>
           )}
+
+          <button
+            type="button"
+            onClick={() => setPreviewOpen((v) => !v)}
+            title="Toggle WebGL2 PBR Preview"
+            className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] cursor-pointer ${
+              previewOpen
+                ? 'bg-violet-600/25 text-violet-200 border border-violet-500/40'
+                : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+            }`}
+          >
+            {previewOpen ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+            Preview
+          </button>
 
           <button
             type="button"
@@ -304,7 +570,28 @@ export const MaterialEditorPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Main Workspace: Node Palette + ReactFlow Canvas + Live HLSL Preview */}
+      {/* Transient I/O status or error banner */}
+      {ioNotice && (
+        <div
+          className={`flex items-center justify-between px-3 py-1 text-[11px] border-b shrink-0 ${
+            ioNotice.kind === 'error'
+              ? 'bg-rose-950/60 border-rose-500/30 text-rose-200'
+              : 'bg-violet-950/40 border-violet-500/30 text-violet-200'
+          }`}
+        >
+          <span className="truncate font-mono">{ioNotice.message}</span>
+          <button
+            type="button"
+            onClick={() => setIoNotice(null)}
+            aria-label="Dismiss notice"
+            className="p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0 ml-2"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Workspace: Node Palette + ReactFlow Canvas + Preview & Live HLSL Pane */}
       <div className="flex flex-1 min-h-0 w-full overflow-hidden">
         {/* Left Node Palette */}
         {paletteOpen && (
@@ -356,12 +643,26 @@ export const MaterialEditorPanel: React.FC = () => {
         )}
 
         {/* Center Node Graph Canvas */}
-        <div className="relative flex-1 min-w-0 h-full bg-[#121217]">
+        <div
+          ref={canvasWrapperRef}
+          tabIndex={0}
+          className="relative flex-1 min-w-0 h-full bg-[#121217] outline-none"
+          onMouseDown={(e) => {
+            if (quickAdd) return;
+            // Ensure keyboard shortcuts (Space / Ctrl+Z) route to this panel after interacting with canvas.
+            if (!isEditableEventTarget(e.target)) {
+              canvasWrapperRef.current?.focus({ preventScroll: true });
+            }
+          }}
+        >
           <MaterialNodeContext.Provider value={nodeContextValue}>
             <ReactFlow
               nodes={nodes}
               edges={edges}
               nodeTypes={NODE_TYPES}
+              onInit={(instance) => {
+                rfInstanceRef.current = instance;
+              }}
               onNodesChange={handleNodesChange}
               onEdgesChange={handleEdgesChange}
               onConnect={handleConnect}
@@ -370,7 +671,10 @@ export const MaterialEditorPanel: React.FC = () => {
               onReconnectEnd={handleReconnectEnd}
               onEdgeDoubleClick={handleEdgeDoubleClick}
               onEdgeContextMenu={handleEdgeContextMenu}
+              onPaneContextMenu={handlePaneContextMenu}
+              onPaneClick={() => setQuickAdd(null)}
               isValidConnection={isValidConnection}
+              panActivationKeyCode={null}
               edgesReconnectable
               edgesFocusable
               elevateEdgesOnSelect
@@ -389,13 +693,23 @@ export const MaterialEditorPanel: React.FC = () => {
             </ReactFlow>
           </MaterialNodeContext.Provider>
 
+          {quickAdd && (
+            <NodeSearchPopup
+              anchor={quickAdd.anchor}
+              onSelect={handleQuickAddSelect}
+              onClose={() => setQuickAdd(null)}
+            />
+          )}
+
           <div className="pointer-events-none absolute bottom-2 left-12 px-2 py-0.5 rounded bg-[#17171d]/85 border border-zinc-800/90 text-[10px] text-zinc-400">
-            Disconnect wire: drag endpoint off · double-click · right-click · select + Del
+            Quick add: Right-click / Space · Undo/Redo: Ctrl+Z / Ctrl+Shift+Z · Disconnect: drag off / double-click
           </div>
         </div>
 
-        {/* Right Live HLSL / C++ Code Preview Pane */}
+        {/* Right Pane: Optional WebGL2 PBR Preview + Live HLSL / C++ Code Output */}
         <section className="w-[42%] min-w-[340px] max-w-[640px] shrink-0 flex flex-col border-l border-zinc-800 bg-[#141419]">
+          {previewOpen && glslResult && <MaterialPreviewCanvas glslResult={glslResult} />}
+
           {/* Preview Header & Mode Tabs */}
           <div className="flex items-center justify-between px-2 py-1 border-b border-zinc-800 bg-[#18181f]">
             <div className="flex items-center gap-1">

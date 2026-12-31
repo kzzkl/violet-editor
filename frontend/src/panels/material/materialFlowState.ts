@@ -13,7 +13,8 @@ import {
   SOCKET_COLORS,
   canConnectSocketTypes,
   createMaterialNode,
-  getNodeDefinition,
+  getNodeInputs,
+  getNodeOutputs,
 } from '@/material/nodeRegistry';
 import type {
   CompileResult,
@@ -31,12 +32,26 @@ export interface MaterialFlowNodeData extends Record<string, unknown> {
 
 export type MaterialFlowNodeType = Node<MaterialFlowNodeData, 'materialNode'>;
 
+export interface MaterialGraphSnapshot {
+  materialName: string;
+  nodes: MaterialFlowNodeType[];
+  edges: Edge[];
+  nextNodeSeq: number;
+}
+
 export interface MaterialEditorState {
   materialName: string;
   nodes: MaterialFlowNodeType[];
   edges: Edge[];
   compileResult: CompileResult;
   nextNodeSeq: number;
+  past: MaterialGraphSnapshot[];
+  future: MaterialGraphSnapshot[];
+  /**
+   * Captured when a node drag starts (`dragging: true`) and committed as one
+   * coalesced history entry when the drag completes (`dragging: false`).
+   */
+  dragSnapshot: MaterialGraphSnapshot | null;
 }
 
 export type MaterialEditorAction =
@@ -44,14 +59,138 @@ export type MaterialEditorAction =
   | { type: 'NODES_CHANGE'; changes: NodeChange<MaterialFlowNodeType>[] }
   | { type: 'EDGES_CHANGE'; changes: EdgeChange[] }
   | { type: 'UPDATE_PARAMS'; nodeId: string; patch: Partial<MaterialNodeParams> }
-  | { type: 'ADD_NODE'; kind: MaterialNodeKind }
+  | { type: 'ADD_NODE'; kind: MaterialNodeKind; position?: { x: number; y: number } }
   | { type: 'DELETE_NODE'; nodeId: string }
   | { type: 'CONNECT'; connection: Connection }
   | { type: 'RECONNECT'; oldEdge: Edge; newConnection: Connection }
   | { type: 'REMOVE_EDGE'; edgeId: string }
   | { type: 'DISCONNECT_INPUT'; nodeId: string; handleId: string }
   | { type: 'REMOVE_SELECTED_EDGES' }
-  | { type: 'RESET_DEFAULT' };
+  | { type: 'LOAD_GRAPH'; graph: MaterialGraph; recordHistory?: boolean }
+  | { type: 'RESET_DEFAULT' }
+  | { type: 'UNDO' }
+  | { type: 'REDO' };
+
+const MAX_HISTORY_ENTRIES = 60;
+
+function cloneParams(params: MaterialNodeParams): MaterialNodeParams {
+  return {
+    ...params,
+    ...(params.vec2 ? { vec2: [params.vec2[0], params.vec2[1]] } : {}),
+    ...(params.vec3 ? { vec3: [params.vec3[0], params.vec3[1], params.vec3[2]] } : {}),
+    ...(params.color3 ? { color3: [params.color3[0], params.color3[1], params.color3[2]] } : {}),
+    ...(params.fallbackColor
+      ? {
+          fallbackColor: [
+            params.fallbackColor[0],
+            params.fallbackColor[1],
+            params.fallbackColor[2],
+            params.fallbackColor[3],
+          ],
+        }
+      : {}),
+    ...(params.customInputs
+      ? { customInputs: params.customInputs.map((pin) => ({ ...pin })) }
+      : {}),
+  };
+}
+
+function cloneFlowNode(node: MaterialFlowNodeType): MaterialFlowNodeType {
+  return {
+    ...node,
+    position: { x: node.position.x, y: node.position.y },
+    data: {
+      kind: node.data.kind,
+      params: cloneParams(node.data.params),
+    },
+    ...(node.measured ? { measured: { ...node.measured } } : {}),
+  };
+}
+
+function cloneFlowEdge(edge: Edge): Edge {
+  return {
+    ...edge,
+    ...(edge.style ? { style: { ...edge.style } } : {}),
+  };
+}
+
+function takeSnapshot(state: MaterialEditorState): MaterialGraphSnapshot {
+  return {
+    materialName: state.materialName,
+    nodes: state.nodes.map(cloneFlowNode),
+    edges: state.edges.map(cloneFlowEdge),
+    nextNodeSeq: state.nextNodeSeq,
+  };
+}
+
+function pushPast(
+  past: MaterialGraphSnapshot[],
+  snapshot: MaterialGraphSnapshot,
+): MaterialGraphSnapshot[] {
+  const next = [...past, snapshot];
+  return next.length > MAX_HISTORY_ENTRIES
+    ? next.slice(next.length - MAX_HISTORY_ENTRIES)
+    : next;
+}
+
+/**
+ * Restores a historical snapshot while preserving live `@xyflow/react` v12 `node.measured`
+ * dimensions from currently mounted nodes (and falling back to snapshot-recorded `measured`)
+ * so Undo/Redo never triggers the `visibility: hidden` canvas flicker (P-008).
+ */
+function restoreSnapshotPreservingMeasured(
+  currentNodes: MaterialFlowNodeType[],
+  snapshot: MaterialGraphSnapshot,
+): { nodes: MaterialFlowNodeType[]; edges: Edge[] } {
+  const liveMeasuredById = new Map<string, MaterialFlowNodeType['measured']>();
+  for (const node of currentNodes) {
+    if (node.measured) {
+      liveMeasuredById.set(node.id, node.measured);
+    }
+  }
+
+  const restoredNodes = snapshot.nodes.map((snapNode) => {
+    const measured = liveMeasuredById.get(snapNode.id) ?? snapNode.measured;
+    return {
+      ...snapNode,
+      position: { x: snapNode.position.x, y: snapNode.position.y },
+      data: {
+        kind: snapNode.data.kind,
+        params: cloneParams(snapNode.data.params),
+      },
+      ...(measured ? { measured: { ...measured } } : {}),
+    };
+  });
+
+  const restoredEdges = snapshot.edges.map((e) => ({
+    ...cloneFlowEdge(e),
+    style: {
+      ...(e.style ?? {}),
+      stroke: getEdgeStroke(e.source, e.sourceHandle, restoredNodes),
+      strokeWidth: 2,
+    },
+  }));
+
+  return { nodes: restoredNodes, edges: restoredEdges };
+}
+
+function positionsDiffer(
+  beforeNodes: MaterialFlowNodeType[],
+  afterNodes: MaterialFlowNodeType[],
+): boolean {
+  const beforePos = new Map<string, { x: number; y: number }>();
+  for (const node of beforeNodes) {
+    beforePos.set(node.id, node.position);
+  }
+  for (const node of afterNodes) {
+    const prev = beforePos.get(node.id);
+    if (!prev) continue;
+    if (Math.abs(prev.x - node.position.x) > 1e-3 || Math.abs(prev.y - node.position.y) > 1e-3) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function getEdgeStroke(
   sourceId: string,
@@ -60,9 +199,7 @@ function getEdgeStroke(
 ): string {
   const srcNode = nodes.find((n) => n.id === sourceId);
   if (!srcNode || !sourceHandle) return '#8b5cf6';
-  const srcSocket = getNodeDefinition(srcNode.data.kind).outputs.find(
-    (s) => s.id === sourceHandle,
-  );
+  const srcSocket = getNodeOutputs(srcNode.data).find((s) => s.id === sourceHandle);
   return srcSocket ? SOCKET_COLORS[srcSocket.type] : '#8b5cf6';
 }
 
@@ -99,8 +236,8 @@ export function flowToMaterialGraph(
   const materialNodes: MaterialNode[] = nodes.map((n) => ({
     id: n.id,
     kind: n.data.kind,
-    position: n.position,
-    params: n.data.params,
+    position: { x: n.position.x, y: n.position.y },
+    params: cloneParams(n.data.params),
   }));
 
   const materialEdges: MaterialEdge[] = edges
@@ -122,6 +259,20 @@ export function flowToMaterialGraph(
   };
 }
 
+function computeNextNodeSeq(nodes: MaterialNode[]): number {
+  let maxSeq = 0;
+  for (const node of nodes) {
+    const match = /_(\d+)$/.exec(node.id);
+    if (match) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxSeq) {
+        maxSeq = parsed;
+      }
+    }
+  }
+  return maxSeq + 1;
+}
+
 export function createMaterialEditorStateFromGraph(graph: MaterialGraph): MaterialEditorState {
   const nodes: MaterialFlowNodeType[] = graph.nodes.map((node) => ({
     id: node.id,
@@ -129,7 +280,7 @@ export function createMaterialEditorStateFromGraph(graph: MaterialGraph): Materi
     position: { ...node.position },
     data: {
       kind: node.kind,
-      params: { ...node.params },
+      params: cloneParams(node.params),
     },
   }));
 
@@ -142,12 +293,17 @@ export function createMaterialEditorStateFromGraph(graph: MaterialGraph): Materi
     nodes,
     edges,
     compileResult: compileMaterialGraph(graph),
-    nextNodeSeq: 1,
+    nextNodeSeq: computeNextNodeSeq(graph.nodes),
+    past: [],
+    future: [],
+    dragSnapshot: null,
   };
 }
 
-export function createInitialMaterialEditorState(): MaterialEditorState {
-  return createMaterialEditorStateFromGraph(createDefaultMaterialGraph());
+export function createInitialMaterialEditorState(
+  initialGraph?: MaterialGraph,
+): MaterialEditorState {
+  return createMaterialEditorStateFromGraph(initialGraph ?? createDefaultMaterialGraph());
 }
 
 export function isValidMaterialConnection(
@@ -163,12 +319,8 @@ export function isValidMaterialConnection(
   const dstNode = nodes.find((n) => n.id === conn.target);
   if (!srcNode || !dstNode) return false;
 
-  const srcSocket = getNodeDefinition(srcNode.data.kind).outputs.find(
-    (s) => s.id === conn.sourceHandle,
-  );
-  const dstSocket = getNodeDefinition(dstNode.data.kind).inputs.find(
-    (s) => s.id === conn.targetHandle,
-  );
+  const srcSocket = getNodeOutputs(srcNode.data).find((s) => s.id === conn.sourceHandle);
+  const dstSocket = getNodeInputs(dstNode.data).find((s) => s.id === conn.targetHandle);
   if (!srcSocket || !dstSocket) return false;
 
   return canConnectSocketTypes(srcSocket.type, dstSocket.type);
@@ -188,10 +340,14 @@ export function materialEditorReducer(
 ): MaterialEditorState {
   switch (action.type) {
     case 'SET_MATERIAL_NAME': {
+      if (action.name === state.materialName) return state;
       return {
         ...state,
         materialName: action.name,
         compileResult: recompile(action.name, state.nodes, state.edges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
@@ -204,16 +360,46 @@ export function materialEditorReducer(
       });
       if (filteredChanges.length === 0) return state;
 
+      const hasDragStart = filteredChanges.some(
+        (c) => c.type === 'position' && c.dragging === true,
+      );
+      const hasDragEnd = filteredChanges.some(
+        (c) => c.type === 'position' && c.dragging === false,
+      );
+      const hasRemoval = filteredChanges.some((c) => c.type === 'remove');
+
+      let dragSnapshot = state.dragSnapshot;
+      if (hasDragStart && dragSnapshot === null) {
+        dragSnapshot = takeSnapshot(state);
+      }
+
       // WHY: Always route ReactFlow node updates (including `dimensions`, `position`, `select`)
       // through `applyNodeChanges` so `@xyflow/react` v12 preserves `node.measured`.
       // Rebuilding nodes without `measured` triggers a 1-frame `visibility: hidden` flash on every drag tick (P-008).
       const nextNodes = applyNodeChanges(filteredChanges, state.nodes);
-      const hasRemoval = filteredChanges.some((c) => c.type === 'remove');
+
+      let past = state.past;
+      let future = state.future;
+
+      if (hasRemoval) {
+        past = pushPast(past, takeSnapshot(state));
+        future = [];
+        dragSnapshot = null;
+      } else if (hasDragEnd && dragSnapshot !== null) {
+        if (positionsDiffer(dragSnapshot.nodes, nextNodes)) {
+          past = pushPast(past, dragSnapshot);
+          future = [];
+        }
+        dragSnapshot = null;
+      }
 
       if (!hasRemoval) {
         return {
           ...state,
           nodes: nextNodes,
+          past,
+          future,
+          dragSnapshot,
         };
       }
 
@@ -226,6 +412,9 @@ export function materialEditorReducer(
         nodes: nextNodes,
         edges: nextEdges,
         compileResult: recompile(state.materialName, nextNodes, nextEdges),
+        past,
+        future,
+        dragSnapshot,
       };
     }
 
@@ -245,6 +434,9 @@ export function materialEditorReducer(
         ...state,
         edges: nextEdges,
         compileResult: recompile(state.materialName, state.nodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
@@ -258,26 +450,56 @@ export function materialEditorReducer(
           ...node,
           data: {
             ...node.data,
-            params: { ...node.data.params, ...action.patch },
+            params: cloneParams({ ...node.data.params, ...action.patch }),
           },
         };
       });
       if (!changed) return state;
+
+      // Refresh outgoing edge colors when custom HLSL output socket type changes.
+      const nextEdges =
+        action.patch.customOutputType !== undefined
+          ? state.edges.map((edge) =>
+              edge.source === action.nodeId
+                ? {
+                    ...edge,
+                    style: {
+                      ...(edge.style ?? {}),
+                      stroke: getEdgeStroke(edge.source, edge.sourceHandle, nextNodes),
+                      strokeWidth: 2,
+                    },
+                  }
+                : edge,
+            )
+          : state.edges;
+
       return {
         ...state,
         nodes: nextNodes,
-        compileResult: recompile(state.materialName, nextNodes, state.edges),
+        edges: nextEdges,
+        compileResult: recompile(state.materialName, nextNodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
     case 'ADD_NODE': {
       const seq = state.nextNodeSeq;
-      const id = `n_${action.kind}_${seq}`;
+      let id = `n_${action.kind}_${seq}`;
+      const existingIds = new Set(state.nodes.map((n) => n.id));
+      let nextSeq = seq + 1;
+      while (existingIds.has(id)) {
+        id = `n_${action.kind}_${nextSeq}`;
+        nextSeq += 1;
+      }
+
       const offset = ((seq - 1) % 8) * 28;
-      const created = createMaterialNode(action.kind, id, {
-        x: 180 + offset,
-        y: 120 + offset,
-      });
+      const position = action.position
+        ? { x: Math.round(action.position.x), y: Math.round(action.position.y) }
+        : { x: 180 + offset, y: 120 + offset };
+
+      const created = createMaterialNode(action.kind, id, position);
       const flowNode: MaterialFlowNodeType = {
         id: created.id,
         type: 'materialNode',
@@ -291,8 +513,11 @@ export function materialEditorReducer(
       return {
         ...state,
         nodes: nextNodes,
-        nextNodeSeq: seq + 1,
+        nextNodeSeq: nextSeq,
         compileResult: recompile(state.materialName, nextNodes, state.edges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
@@ -308,6 +533,9 @@ export function materialEditorReducer(
         nodes: nextNodes,
         edges: nextEdges,
         compileResult: recompile(state.materialName, nextNodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
@@ -342,6 +570,9 @@ export function materialEditorReducer(
         ...state,
         edges: nextEdges,
         compileResult: recompile(state.materialName, state.nodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
@@ -376,6 +607,9 @@ export function materialEditorReducer(
         ...state,
         edges: nextEdges,
         compileResult: recompile(state.materialName, state.nodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
@@ -386,6 +620,9 @@ export function materialEditorReducer(
         ...state,
         edges: nextEdges,
         compileResult: recompile(state.materialName, state.nodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
@@ -398,6 +635,9 @@ export function materialEditorReducer(
         ...state,
         edges: nextEdges,
         compileResult: recompile(state.materialName, state.nodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
@@ -408,11 +648,69 @@ export function materialEditorReducer(
         ...state,
         edges: nextEdges,
         compileResult: recompile(state.materialName, state.nodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
+      };
+    }
+
+    case 'LOAD_GRAPH': {
+      const loaded = createMaterialEditorStateFromGraph(action.graph);
+      if (action.recordHistory === false) {
+        return loaded;
+      }
+      return {
+        ...loaded,
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
       };
     }
 
     case 'RESET_DEFAULT': {
-      return createInitialMaterialEditorState();
+      const fresh = createInitialMaterialEditorState();
+      return {
+        ...fresh,
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
+      };
+    }
+
+    case 'UNDO': {
+      if (state.past.length === 0) return state;
+      const previous = state.past[state.past.length - 1];
+      const nextPast = state.past.slice(0, -1);
+      const currentSnap = takeSnapshot(state);
+      const { nodes, edges } = restoreSnapshotPreservingMeasured(state.nodes, previous);
+      return {
+        materialName: previous.materialName,
+        nodes,
+        edges,
+        compileResult: recompile(previous.materialName, nodes, edges),
+        nextNodeSeq: previous.nextNodeSeq,
+        past: nextPast,
+        future: [currentSnap, ...state.future].slice(0, MAX_HISTORY_ENTRIES),
+        dragSnapshot: null,
+      };
+    }
+
+    case 'REDO': {
+      if (state.future.length === 0) return state;
+      const next = state.future[0];
+      const nextFuture = state.future.slice(1);
+      const currentSnap = takeSnapshot(state);
+      const { nodes, edges } = restoreSnapshotPreservingMeasured(state.nodes, next);
+      return {
+        materialName: next.materialName,
+        nodes,
+        edges,
+        compileResult: recompile(next.materialName, nodes, edges),
+        nextNodeSeq: next.nextNodeSeq,
+        past: pushPast(state.past, currentSnap),
+        future: nextFuture,
+        dragSnapshot: null,
+      };
     }
   }
 }

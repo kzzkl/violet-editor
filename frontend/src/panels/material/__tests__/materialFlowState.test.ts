@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { getMaterialPreset } from '@/material/presets';
 import {
   createInitialMaterialEditorState,
   materialEditorReducer,
 } from '@/panels/material/materialFlowState';
+import { filterNodeDefinitions, fuzzyScore } from '@/panels/material/nodeSearch';
 
 describe('materialFlowState reducer', () => {
   it('preserves ReactFlow v12 measured dimensions across node drag and param updates (prevents canvas flicker)', () => {
@@ -141,5 +143,150 @@ describe('materialFlowState reducer', () => {
 
     state = materialEditorReducer(state, { type: 'DELETE_NODE', nodeId: 'n_output' });
     expect(state.nodes.some((n) => n.id === 'n_output')).toBe(true);
+  });
+
+  it('supports Undo/Redo across edits while preserving ReactFlow v12 measured dimensions (P-008)', () => {
+    let state = createInitialMaterialEditorState();
+
+    // Measure roughness node dimensions.
+    state = materialEditorReducer(state, {
+      type: 'NODES_CHANGE',
+      changes: [
+        {
+          type: 'dimensions',
+          id: 'n_roughness',
+          dimensions: { width: 214, height: 118 },
+          resizing: false,
+        },
+      ],
+    });
+    expect(state.past).toHaveLength(0);
+
+    // Edit parameter -> pushes 1 history entry.
+    state = materialEditorReducer(state, {
+      type: 'UPDATE_PARAMS',
+      nodeId: 'n_roughness',
+      patch: { scalar: 0.88 },
+    });
+    expect(state.past).toHaveLength(1);
+    expect(state.future).toHaveLength(0);
+
+    // Undo restores previous scalar AND keeps `measured` intact.
+    state = materialEditorReducer(state, { type: 'UNDO' });
+    const undoneNode = state.nodes.find((n) => n.id === 'n_roughness');
+    expect(undoneNode?.data.params.scalar).toBe(0.35);
+    expect(undoneNode?.measured).toEqual({ width: 214, height: 118 });
+    expect(state.past).toHaveLength(0);
+    expect(state.future).toHaveLength(1);
+
+    // Redo re-applies 0.88 AND keeps `measured` intact.
+    state = materialEditorReducer(state, { type: 'REDO' });
+    const redoneNode = state.nodes.find((n) => n.id === 'n_roughness');
+    expect(redoneNode?.data.params.scalar).toBe(0.88);
+    expect(redoneNode?.measured).toEqual({ width: 214, height: 118 });
+
+    // Deleting a measured node and undoing resurrects it with its recorded `measured` intact.
+    state = materialEditorReducer(state, { type: 'DELETE_NODE', nodeId: 'n_roughness' });
+    expect(state.nodes.some((n) => n.id === 'n_roughness')).toBe(false);
+
+    state = materialEditorReducer(state, { type: 'UNDO' });
+    const resurrected = state.nodes.find((n) => n.id === 'n_roughness');
+    expect(resurrected).toBeDefined();
+    expect(resurrected?.measured).toEqual({ width: 214, height: 118 });
+    expect(state.edges.some((e) => e.id === 'e_roughness_out')).toBe(true);
+  });
+
+  it('coalesces continuous drag moves into a single undoable step and preserves measured dimensions', () => {
+    let state = createInitialMaterialEditorState();
+    const startPos = { ...state.nodes.find((n) => n.id === 'n_roughness')!.position };
+
+    state = materialEditorReducer(state, {
+      type: 'NODES_CHANGE',
+      changes: [
+        {
+          type: 'dimensions',
+          id: 'n_roughness',
+          dimensions: { width: 210, height: 112 },
+          resizing: false,
+        },
+      ],
+    });
+
+    // Simulate 3 continuous drag frames (`dragging: true`).
+    for (const pos of [
+      { x: 360, y: 240 },
+      { x: 400, y: 260 },
+      { x: 460, y: 310 },
+    ]) {
+      state = materialEditorReducer(state, {
+        type: 'NODES_CHANGE',
+        changes: [{ type: 'position', id: 'n_roughness', position: pos, dragging: true }],
+      });
+    }
+    // Mid-drag must not spam history.
+    expect(state.past).toHaveLength(0);
+    expect(state.dragSnapshot).not.toBeNull();
+
+    // Drag release (`dragging: false`) commits exactly 1 undo step.
+    state = materialEditorReducer(state, {
+      type: 'NODES_CHANGE',
+      changes: [{ type: 'position', id: 'n_roughness', dragging: false }],
+    });
+    expect(state.past).toHaveLength(1);
+    expect(state.dragSnapshot).toBeNull();
+    expect(state.nodes.find((n) => n.id === 'n_roughness')?.position).toEqual({ x: 460, y: 310 });
+
+    // Undo jumps all the way back to pre-drag position in 1 step and preserves measured.
+    state = materialEditorReducer(state, { type: 'UNDO' });
+    const afterUndo = state.nodes.find((n) => n.id === 'n_roughness');
+    expect(afterUndo?.position).toEqual(startPos);
+    expect(afterUndo?.measured).toEqual({ width: 210, height: 112 });
+
+    // Redo returns to final drag position and preserves measured.
+    state = materialEditorReducer(state, { type: 'REDO' });
+    const afterRedo = state.nodes.find((n) => n.id === 'n_roughness');
+    expect(afterRedo?.position).toEqual({ x: 460, y: 310 });
+    expect(afterRedo?.measured).toEqual({ width: 210, height: 112 });
+
+    // A click with no movement (`dragging: true` -> `dragging: false` at same position) pushes no history.
+    const pastLenBeforeNoop = state.past.length;
+    state = materialEditorReducer(state, {
+      type: 'NODES_CHANGE',
+      changes: [{ type: 'position', id: 'n_roughness', position: { x: 460, y: 310 }, dragging: true }],
+    });
+    state = materialEditorReducer(state, {
+      type: 'NODES_CHANGE',
+      changes: [{ type: 'position', id: 'n_roughness', dragging: false }],
+    });
+    expect(state.past).toHaveLength(pastLenBeforeNoop);
+  });
+
+  it('supports adding nodes at custom positions, loading presets with undo, and fuzzy node search', () => {
+    let state = createInitialMaterialEditorState();
+    state = materialEditorReducer(state, {
+      type: 'ADD_NODE',
+      kind: 'custom_hlsl',
+      position: { x: 222.4, y: 145.8 },
+    });
+    const added = state.nodes.find((n) => n.data.kind === 'custom_hlsl');
+    expect(added).toBeDefined();
+    expect(added?.position).toEqual({ x: 222, y: 146 });
+
+    // Load preset and undo back to previous graph.
+    const dissolve = getMaterialPreset('alpha_cutoff_dissolve').createGraph();
+    state = materialEditorReducer(state, { type: 'LOAD_GRAPH', graph: dissolve });
+    expect(state.materialName).toBe('alpha_cutoff_dissolve');
+    expect(state.compileResult.ok).toBe(true);
+
+    state = materialEditorReducer(state, { type: 'UNDO' });
+    expect(state.materialName).toBe('custom_pbr_material');
+    expect(state.nodes.some((n) => n.data.kind === 'custom_hlsl')).toBe(true);
+
+    // Fuzzy search excludes pbr_output and ranks Custom HLSL / Fresnel accurately.
+    const allSearchable = filterNodeDefinitions('');
+    expect(allSearchable.some((d) => d.kind === 'pbr_output')).toBe(false);
+    expect(filterNodeDefinitions('hlsl')[0]?.kind).toBe('custom_hlsl');
+    expect(filterNodeDefinitions('frsn')[0]?.kind).toBe('util_fresnel');
+    expect(fuzzyScore('xyz', 'Fresnel')).toBe(-1);
   });
 });

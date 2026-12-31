@@ -1,4 +1,5 @@
 import type {
+  CustomHlslInputDef,
   MaterialNode,
   MaterialNodeKind,
   MaterialNodeParams,
@@ -7,6 +8,26 @@ import type {
   SocketDef,
   SocketType,
 } from './types';
+
+export const DEFAULT_CUSTOM_HLSL_INPUTS: ReadonlyArray<CustomHlslInputDef> = [
+  { id: 'a', name: 'a', type: 'float3' },
+  { id: 'b', name: 'b', type: 'float' },
+  { id: 'c', name: 'c', type: 'float' },
+  { id: 'd', name: 'd', type: 'float' },
+];
+
+function defaultNumericValue(type: NumericSocketType): SocketDef['defaultValue'] {
+  switch (type) {
+    case 'float':
+      return 0;
+    case 'float2':
+      return [0, 0];
+    case 'float3':
+      return [0, 0, 0];
+    case 'float4':
+      return [0, 0, 0, 1];
+  }
+}
 
 export interface NodeDefinition {
   kind: MaterialNodeKind;
@@ -422,12 +443,60 @@ export const NODE_REGISTRY: Record<MaterialNodeKind, NodeDefinition> = {
     outputs: [{ id: 'out', label: 'Normal (TS)', type: 'float3' }],
     defaultParams: () => ({ strength: 1.0 }),
   },
+
+  custom_hlsl: {
+    kind: 'custom_hlsl',
+    title: 'Custom HLSL',
+    category: 'utility',
+    description:
+      'Inline custom HLSL expression or function body with configurable input pins (a, b, c, d) and output type.',
+    inputs: DEFAULT_CUSTOM_HLSL_INPUTS.map((pin) => ({
+      id: pin.id,
+      label: pin.name,
+      type: pin.type,
+      defaultValue: defaultNumericValue(pin.type),
+    })),
+    outputs: [{ id: 'out', label: 'Out', type: 'float3' }],
+    defaultParams: () => ({
+      customFnName: 'custom_expr',
+      customOutputType: 'float3',
+      customInputs: DEFAULT_CUSTOM_HLSL_INPUTS.map((pin) => ({ ...pin })),
+      customCode: 'a * b',
+    }),
+  },
 };
 
 export const NODE_CATALOG: NodeDefinition[] = Object.values(NODE_REGISTRY);
 
 export function getNodeDefinition(kind: MaterialNodeKind): NodeDefinition {
   return NODE_REGISTRY[kind];
+}
+
+export function getEffectiveCustomInputs(params: MaterialNodeParams): CustomHlslInputDef[] {
+  if (params.customInputs && params.customInputs.length > 0) {
+    return params.customInputs;
+  }
+  return DEFAULT_CUSTOM_HLSL_INPUTS.map((pin) => ({ ...pin }));
+}
+
+export function getNodeInputs(node: Pick<MaterialNode, 'kind' | 'params'>): SocketDef[] {
+  if (node.kind !== 'custom_hlsl') {
+    return NODE_REGISTRY[node.kind].inputs;
+  }
+  return getEffectiveCustomInputs(node.params).map((pin) => ({
+    id: pin.id,
+    label: pin.name.trim() || pin.id,
+    type: pin.type,
+    defaultValue: defaultNumericValue(pin.type),
+  }));
+}
+
+export function getNodeOutputs(node: Pick<MaterialNode, 'kind' | 'params'>): SocketDef[] {
+  if (node.kind !== 'custom_hlsl') {
+    return NODE_REGISTRY[node.kind].outputs;
+  }
+  const outType: NumericSocketType = node.params.customOutputType ?? 'float3';
+  return [{ id: 'out', label: 'Out', type: outType }];
 }
 
 export function createMaterialNode(
@@ -437,13 +506,17 @@ export function createMaterialNode(
   paramOverrides?: Partial<MaterialNodeParams>,
 ): MaterialNode {
   const def = NODE_REGISTRY[kind];
+  const baseParams = def.defaultParams();
   return {
     id,
     kind,
     position,
     params: {
-      ...def.defaultParams(),
+      ...baseParams,
       ...paramOverrides,
+      ...(paramOverrides?.customInputs
+        ? { customInputs: paramOverrides.customInputs.map((pin) => ({ ...pin })) }
+        : {}),
     },
   };
 }

@@ -1,7 +1,10 @@
 import {
   canConnectSocketTypes,
   dimensionToNumericType,
+  getEffectiveCustomInputs,
   getNodeDefinition,
+  getNodeInputs,
+  getNodeOutputs,
   isNumericSocket,
   numericDimension,
 } from './nodeRegistry';
@@ -9,6 +12,7 @@ import type {
   CompileDiagnostic,
   CompileResult,
   ConstantFieldLayout,
+  CustomHlslPinId,
   MaterialEdge,
   MaterialGraph,
   MaterialNode,
@@ -98,6 +102,224 @@ function formatFloatCpp(value: number): string {
 function formatVecLiteral(values: number[]): string {
   if (values.length === 1) return formatFloat(values[0]);
   return `float${values.length}(${values.map(formatFloat).join(', ')})`;
+}
+
+export function defaultHlslLiteralForType(type: NumericSocketType): string {
+  switch (type) {
+    case 'float':
+      return '0.0';
+    case 'float2':
+      return 'float2(0.0, 0.0)';
+    case 'float3':
+      return 'float3(0.0, 0.0, 0.0)';
+    case 'float4':
+      return 'float4(0.0, 0.0, 0.0, 1.0)';
+  }
+}
+
+export interface PreparedCustomHlslNode {
+  nodeId: string;
+  fnName: string;
+  outputType: NumericSocketType;
+  inputs: Array<{ id: CustomHlslPinId; name: string; type: NumericSocketType }>;
+  bodyLines: string[];
+  rawCode: string;
+  rawGlslCode?: string;
+}
+
+function stripHlslCommentsAndCheckBalance(code: string): {
+  stripped: string;
+  error: string | null;
+} {
+  let stripped = '';
+  const stack: string[] = [];
+  const pairs: Record<string, string> = { '(': ')', '{': '}', '[': ']' };
+  let i = 0;
+
+  while (i < code.length) {
+    const ch = code[i];
+    const next = code[i + 1];
+
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < code.length && code[i] !== '\n') i += 1;
+      stripped += ' ';
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      let closed = false;
+      while (i < code.length) {
+        if (code[i] === '*' && code[i + 1] === '/') {
+          i += 2;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) {
+        return { stripped, error: 'Unclosed block comment "/* ... */".' };
+      }
+      stripped += ' ';
+      continue;
+    }
+
+    if (ch === '(' || ch === '{' || ch === '[') {
+      stack.push(pairs[ch]);
+    } else if (ch === ')' || ch === '}' || ch === ']') {
+      const expected = stack.pop();
+      if (expected !== ch) {
+        return { stripped, error: `Unbalanced delimiter "${ch}".` };
+      }
+    }
+
+    stripped += ch;
+    i += 1;
+  }
+
+  if (stack.length > 0) {
+    return { stripped, error: `Missing closing delimiter "${stack[stack.length - 1]}".` };
+  }
+
+  return { stripped, error: null };
+}
+
+export function prepareCustomHlslNodes(
+  orderedNodeIds: string[],
+  nodesById: Map<string, MaterialNode>,
+  reservedNames: ReadonlySet<string>,
+  diagnostics: CompileDiagnostic[],
+): Map<string, PreparedCustomHlslNode> {
+  const prepared = new Map<string, PreparedCustomHlslNode>();
+  const usedFnNames = new Set<string>([
+    ...reservedNames,
+    'evaluate_varying',
+    'evaluate_surface',
+    'varying',
+    'surface',
+  ]);
+
+  for (const nodeId of orderedNodeIds) {
+    const node = nodesById.get(nodeId);
+    if (!node || node.kind !== 'custom_hlsl') continue;
+
+    const baseFnName = sanitizeIdentifier(node.params.customFnName, 'custom_expr');
+    let fnName = baseFnName;
+    if (usedFnNames.has(fnName)) {
+      let suffix = 2;
+      while (usedFnNames.has(`${baseFnName}_${suffix}`)) {
+        suffix += 1;
+      }
+      fnName = `${baseFnName}_${suffix}`;
+      diagnostics.push({
+        severity: 'warning',
+        code: 'DUPLICATE_CUSTOM_FN_NAME',
+        message: `Custom HLSL function name "${baseFnName}" on node ${nodeId} collided; renamed to "${fnName}".`,
+        nodeIds: [nodeId],
+      });
+    }
+    usedFnNames.add(fnName);
+
+    const outputType: NumericSocketType = node.params.customOutputType ?? 'float3';
+    const rawInputs = getEffectiveCustomInputs(node.params);
+    const seenPinNames = new Set<string>();
+    const inputs: Array<{ id: CustomHlslPinId; name: string; type: NumericSocketType }> = [];
+
+    for (const pin of rawInputs) {
+      const sanitizedPin = sanitizeIdentifier(pin.name, pin.id);
+      if (seenPinNames.has(sanitizedPin)) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'INVALID_CUSTOM_HLSL',
+          message: `Duplicate input parameter name "${sanitizedPin}" on Custom HLSL node ${nodeId}.`,
+          nodeIds: [nodeId],
+        });
+      }
+      seenPinNames.add(sanitizedPin);
+      inputs.push({ id: pin.id, name: sanitizedPin, type: pin.type });
+    }
+
+    const rawCode = (node.params.customCode ?? '').trim();
+    if (rawCode.length === 0) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'INVALID_CUSTOM_HLSL',
+        message: `Custom HLSL node ${nodeId} has an empty expression/body.`,
+        nodeIds: [nodeId],
+      });
+      continue;
+    }
+
+    if (/^\s*#/m.test(rawCode)) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'INVALID_CUSTOM_HLSL',
+        message: `Custom HLSL node ${nodeId} cannot contain preprocessor directives ("#...").`,
+        nodeIds: [nodeId],
+      });
+      continue;
+    }
+
+    const { stripped, error: balanceError } = stripHlslCommentsAndCheckBalance(rawCode);
+    if (balanceError) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'INVALID_CUSTOM_HLSL',
+        message: `Custom HLSL syntax issue on node ${nodeId}: ${balanceError}`,
+        nodeIds: [nodeId],
+      });
+      continue;
+    }
+
+    const hasReturn = /\breturn\b/.test(stripped);
+    let bodyLines: string[];
+    if (hasReturn) {
+      bodyLines = rawCode.split(/\r?\n/).map((line) => line.trimEnd());
+    } else {
+      const strippedTrimmed = stripped.trim().replace(/;\s*$/, '');
+      if (strippedTrimmed.includes(';')) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'INVALID_CUSTOM_HLSL',
+          message: `Custom HLSL node ${nodeId} has multiple statements but no "return" statement.`,
+          nodeIds: [nodeId],
+        });
+        continue;
+      }
+      const singleExpr = rawCode.replace(/;\s*$/, '').trim();
+      bodyLines = [`return ${singleExpr};`];
+    }
+
+    prepared.set(nodeId, {
+      nodeId,
+      fnName,
+      outputType,
+      inputs,
+      bodyLines,
+      rawCode,
+      rawGlslCode: node.params.customGlslCode,
+    });
+  }
+
+  return prepared;
+}
+
+function buildCustomHlslHelperLines(
+  helpers: PreparedCustomHlslNode[],
+  asStaticMember: boolean,
+): string[] {
+  const lines: string[] = [];
+  for (const helper of helpers) {
+    const paramsSig = helper.inputs.map((inp) => `${inp.type} ${inp.name}`).join(', ');
+    const qualifier = asStaticMember ? 'static ' : '';
+    lines.push(`${qualifier}${helper.outputType} ${helper.fnName}(${paramsSig})`);
+    lines.push('{');
+    lines.push(...indentBlock(helper.bodyLines, 4));
+    lines.push('}');
+    lines.push('');
+  }
+  return lines;
 }
 
 function isSimpleIdentifier(expr: string): boolean {
@@ -342,6 +564,7 @@ function emitStage(
   incomingByTargetHandle: Map<string, MaterialEdge>,
   consumedHandlesByNode: Map<string, Set<string>>,
   constantNameByNodeId: Map<string, string>,
+  customHlslByNodeId: Map<string, PreparedCustomHlslNode>,
   diagnostics: CompileDiagnostic[],
 ): StageEmitOutput {
   const lines: string[] = [];
@@ -732,6 +955,24 @@ function emitStage(
         break;
       }
 
+      case 'custom_hlsl': {
+        const prepared = customHlslByNodeId.get(nodeId);
+        if (!prepared) break;
+        const args = prepared.inputs.map((pin) => {
+          const inp = getNumericInput(
+            nodeId,
+            pin.id,
+            defaultHlslLiteralForType(pin.type),
+            pin.type,
+          );
+          return castNumericExpression(inp.expr, inp.type, pin.type);
+        });
+        const v = allocVar(prepared.fnName);
+        lines.push(`${prepared.outputType} ${v} = ${prepared.fnName}(${args.join(', ')});`);
+        out.set('out', { expr: v, type: prepared.outputType });
+        break;
+      }
+
       case 'pbr_output':
         break;
     }
@@ -1021,10 +1262,10 @@ export function compileMaterialGraph(graph: MaterialGraph): CompileResult {
 
     const sourceDef = getNodeDefinition(sourceNode.kind);
     const targetDef = getNodeDefinition(targetNode.kind);
-    const sourceSocket: SocketDef | undefined = sourceDef.outputs.find(
+    const sourceSocket: SocketDef | undefined = getNodeOutputs(sourceNode).find(
       (s) => s.id === edge.sourceHandle,
     );
-    const targetSocket: SocketDef | undefined = targetDef.inputs.find(
+    const targetSocket: SocketDef | undefined = getNodeInputs(targetNode).find(
       (s) => s.id === edge.targetHandle,
     );
 
@@ -1130,13 +1371,25 @@ export function compileMaterialGraph(graph: MaterialGraph): CompileResult {
     return map;
   };
 
-  // 5. Build deterministic material constant layout.
+  // 5. Build deterministic material constant layout & validate custom HLSL nodes.
   const { layout: constantLayout, constantNameByNodeId, totalBytes } = buildConstantLayout(
     activeOrderedIds,
     nodesById,
     usesTime,
     diagnostics,
   );
+
+  const reservedForCustom = new Set<string>(constantLayout.map((f) => f.name));
+  const customHlslByNodeId = prepareCustomHlslNodes(
+    activeOrderedIds,
+    nodesById,
+    reservedForCustom,
+    diagnostics,
+  );
+
+  if (diagnostics.some((d) => d.severity === 'error')) {
+    return buildErrorResult(materialName, graph, diagnostics);
+  }
 
   // 6. Emit `evaluate_varying` stage (optional world_position_offset).
   const wpoStage = hasWpo
@@ -1147,6 +1400,7 @@ export function compileMaterialGraph(graph: MaterialGraph): CompileResult {
         incomingByTargetHandle,
         buildConsumedMap(wpoReachable),
         constantNameByNodeId,
+        customHlslByNodeId,
         diagnostics,
       )
     : null;
@@ -1198,6 +1452,7 @@ export function compileMaterialGraph(graph: MaterialGraph): CompileResult {
     incomingByTargetHandle,
     buildConsumedMap(surfaceReachable),
     constantNameByNodeId,
+    customHlslByNodeId,
     diagnostics,
   );
 
@@ -1261,13 +1516,27 @@ export function compileMaterialGraph(graph: MaterialGraph): CompileResult {
   surfaceBodyLines.push('return surface;');
 
   // 8. Assemble `surfaceOnly` and `fullHlsli` matching Violet Engine `pbr_material.hlsli`.
+  const allCustomHelpers = activeOrderedIds
+    .map((id) => customHlslByNodeId.get(id))
+    .filter((h): h is PreparedCustomHlslNode => h !== undefined);
+
+  const surfaceCustomHelpers = surfaceOrderedIds
+    .map((id) => customHlslByNodeId.get(id))
+    .filter((h): h is PreparedCustomHlslNode => h !== undefined);
+
   const surfaceFnLines = [
     'surface evaluate_surface(material_context context, varying varying)',
     '{',
     ...indentBlock(surfaceBodyLines, 4),
     '}',
   ];
-  const surfaceOnly = `${surfaceFnLines.join('\n')}\n`;
+
+  const surfaceOnlyLines: string[] = [];
+  if (surfaceCustomHelpers.length > 0) {
+    surfaceOnlyLines.push(...buildCustomHlslHelperLines(surfaceCustomHelpers, false));
+  }
+  surfaceOnlyLines.push(...surfaceFnLines);
+  const surfaceOnly = `${surfaceOnlyLines.join('\n')}\n`;
 
   const guardMacro = `${materialName.toUpperCase()}_HLSLI`;
   const fullLines: string[] = [
@@ -1296,6 +1565,14 @@ export function compileMaterialGraph(graph: MaterialGraph): CompileResult {
   } else {
     fullLines.push('');
     fullLines.push('    uint _dummy; // placeholder for empty constant struct');
+  }
+
+  if (allCustomHelpers.length > 0) {
+    fullLines.push('');
+    const helperLines = buildCustomHlslHelperLines(allCustomHelpers, true);
+    // Drop trailing blank line since the next section adds its own spacer.
+    if (helperLines[helperLines.length - 1] === '') helperLines.pop();
+    fullLines.push(...indentBlock(helperLines, 4));
   }
 
   fullLines.push('');

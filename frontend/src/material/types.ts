@@ -31,7 +31,16 @@ export type MaterialNodeKind =
   | 'util_split'
   | 'util_combine'
   | 'util_fresnel'
-  | 'util_normal_unpack';
+  | 'util_normal_unpack'
+  | 'custom_hlsl';
+
+export type CustomHlslPinId = 'a' | 'b' | 'c' | 'd';
+
+export interface CustomHlslInputDef {
+  id: CustomHlslPinId;
+  name: string;
+  type: NumericSocketType;
+}
 
 export type SamplerPreset =
   | 'linear_repeat'
@@ -72,6 +81,12 @@ export interface MaterialNodeParams {
   power?: number;
   strength?: number;
   swizzle?: string;
+  /** Custom HLSL expression node configuration. */
+  customFnName?: string;
+  customCode?: string;
+  customGlslCode?: string;
+  customOutputType?: NumericSocketType;
+  customInputs?: CustomHlslInputDef[];
 }
 
 export interface MaterialNode {
@@ -106,7 +121,9 @@ export interface CompileDiagnostic {
     | 'INVALID_EDGE'
     | 'DUPLICATE_PARAM_NAME'
     | 'BOTH_NORMALS_CONNECTED'
-    | 'INVALID_SWIZZLE';
+    | 'INVALID_SWIZZLE'
+    | 'INVALID_CUSTOM_HLSL'
+    | 'DUPLICATE_CUSTOM_FN_NAME';
   message: string;
   nodeIds?: string[];
   edgeId?: string;
