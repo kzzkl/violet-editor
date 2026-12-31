@@ -46,6 +46,7 @@ export const DragNumberInput: React.FC<DragNumberInputProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (disabled || editing) return;
+    e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragStartRef.current = { x: e.clientX, startVal: value, moved: false };
   };
@@ -53,6 +54,7 @@ export const DragNumberInput: React.FC<DragNumberInputProps> = ({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragStartRef.current;
     if (!drag) return;
+    e.stopPropagation();
     const dx = e.clientX - drag.x;
     if (Math.abs(dx) > 2) {
       drag.moved = true;
@@ -64,12 +66,22 @@ export const DragNumberInput: React.FC<DragNumberInputProps> = ({
     onChange(clamp(next, min, max));
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragStartRef.current;
     dragStartRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
     if (drag && !drag.moved && !disabled) {
       setDraft(integer ? String(Math.round(value)) : Number(value.toFixed(3)).toString());
       setEditing(true);
+    }
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    dragStartRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
     }
   };
 
@@ -81,6 +93,7 @@ export const DragNumberInput: React.FC<DragNumberInputProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
     >
       {prefix && (
         <span className={`px-1.5 text-[10px] font-semibold border-r border-zinc-800 ${prefixColor}`}>

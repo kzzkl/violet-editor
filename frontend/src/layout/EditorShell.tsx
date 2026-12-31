@@ -5,22 +5,24 @@ import {
   type DockviewReadyEvent,
   type IDockviewPanelProps,
 } from 'dockview';
-import { LayoutGrid, Redo2, RotateCcw, Undo2, Wifi, WifiOff } from 'lucide-react';
+import { LayoutGrid, Layers, Redo2, RotateCcw, Undo2, Wifi, WifiOff } from 'lucide-react';
 import { ConsolePanel } from '@/panels/ConsolePanel';
 import { HierarchyPanel } from '@/panels/HierarchyPanel';
 import { InspectorPanel } from '@/panels/InspectorPanel';
+import { MaterialEditorPanel } from '@/panels/MaterialEditorPanel';
 import { ProfilerPanel } from '@/panels/ProfilerPanel';
 import { RdgGraphPanel } from '@/panels/RdgGraphPanel';
 import { RendererPanel } from '@/panels/RendererPanel';
 import { ViewportPanel } from '@/panels/ViewportPanel';
 import { useEditorStore } from '@/stores/editorStore';
 
-const LAYOUT_STORAGE_KEY = 'violet-editor.dockview.layout.v1';
+const LAYOUT_STORAGE_KEY = 'violet-editor.dockview.layout.v2';
 
 const PANEL_COMPONENTS: Record<string, React.FC<IDockviewPanelProps>> = {
   viewport: (props) => (
     <ViewportPanel viewportId={(props.params?.viewportId as string | undefined) ?? 'main'} />
   ),
+  material: () => <MaterialEditorPanel />,
   hierarchy: () => <HierarchyPanel />,
   inspector: () => <InspectorPanel />,
   renderer: () => <RendererPanel />,
@@ -37,6 +39,13 @@ function buildDefaultLayout(api: DockviewApi): void {
     component: 'viewport',
     title: 'Viewport',
     params: { viewportId: 'main' },
+  });
+
+  api.addPanel({
+    id: 'material-editor',
+    component: 'material',
+    title: 'Material Editor',
+    position: { referencePanel: viewport, direction: 'within' },
   });
 
   api.addPanel({
@@ -136,6 +145,24 @@ export const EditorShell: React.FC = () => {
     }
   };
 
+  const handleOpenMaterialEditor = () => {
+    const api = dockApiRef.current;
+    if (!api) return;
+    const existing = api.getPanel('material-editor');
+    if (existing) {
+      existing.api.setActive();
+      return;
+    }
+    const viewport = api.getPanel('viewport-main');
+    const panel = api.addPanel({
+      id: 'material-editor',
+      component: 'material',
+      title: 'Material Editor',
+      position: viewport ? { referencePanel: viewport, direction: 'within' } : undefined,
+    });
+    panel.api.setActive();
+  };
+
   return (
     <div className="flex flex-col w-screen h-screen bg-transparent overflow-hidden">
       {/* Top Toolbar */}
@@ -164,6 +191,15 @@ export const EditorShell: React.FC = () => {
               className="p-1.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
             >
               <Redo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenMaterialEditor}
+              title="Open or Focus Material Graph Editor"
+              className="flex items-center gap-1 px-2 py-1 rounded hover:bg-zinc-800 text-[11px] text-violet-300 hover:text-violet-200 cursor-pointer"
+            >
+              <Layers className="w-3 h-3" />
+              Material Graph
             </button>
             <button
               type="button"

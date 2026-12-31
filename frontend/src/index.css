@@ -69,3 +69,15 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background: #4b4b5c;
 }
+
+/* Material Graph edge hover & selection feedback */
+.react-flow__edge:hover .react-flow__edge-path {
+  stroke-width: 3px;
+  filter: drop-shadow(0 0 3px rgba(167, 139, 250, 0.6));
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: #f4f4f5 !important;
+  stroke-width: 3.5px !important;
+  filter: drop-shadow(0 0 5px rgba(139, 92, 246, 0.9));
+}

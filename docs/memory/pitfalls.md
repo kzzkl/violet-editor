@@ -67,3 +67,10 @@
 - **Root Cause**: PowerShell resolves `pnpm` to `pnpm.ps1` under a Restricted execution policy.
 - **Guardrail / Fix**: Invoke `pnpm.cmd` directly in ad-hoc PowerShell commands, or run `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1 -Frontend`.
 - **References**: `scripts/verify.ps1`, `frontend/package.json`
+
+### [P-008] `@xyflow/react` v12 flickers entire canvas when controlled nodes strip `measured`
+- **Area**: `frontend`
+- **Symptom**: Dragging nodes or scrubbing inline numeric sliders causes all nodes and edges in `@xyflow/react` to flash invisible every frame; edges also cannot be selected/deleted when `onEdgesChange` omits `select` changes.
+- **Root Cause**: `@xyflow/react` v12 stores DOM dimensions in `node.measured` via `dimensions` `NodeChange` events and renders nodes with `visibility: hidden` (and hides connected edges) whenever `nodeHasDimensions(node)` is false. Rebuilding fresh `Node[]` arrays from a separate graph state without preserving `measured` (or filtering out `dimensions` changes) wipes `measured` on every state update.
+- **Guardrail / Fix**: Store ReactFlow `nodes`/`edges` directly and route all `onNodesChange` / `onEdgesChange` events through `applyNodeChanges` / `applyEdgeChanges`, spreading `...node` when updating `data.params` so `measured` and `selected` are preserved.
+- **References**: `frontend/src/panels/material/materialFlowState.ts`, `frontend/src/panels/MaterialEditorPanel.tsx`

@@ -23,7 +23,7 @@
 
 All slices in Track A run cleanly in `frontend/` (`pnpm dev:mock` + Vitest) and output immediately useful engine-ready artifacts (HLSL `.hlsli` snippets, C++ struct layouts, JSON snapshots) without waiting for `external/violet-engine`.
 
-- [ ] **FE-1**: Material Graph Editor (MVP) — Node Graph & Violet-Native HLSL (`.hlsli`) Code Generator
+- [x] **FE-1**: Material Graph Editor (MVP) — Node Graph & Violet-Native HLSL (`.hlsli`) Code Generator
   - **Engine Dependency**: None (outputs copy-paste / downloadable `.hlsli` fragments matching `external/violet-engine/engine/assets/shaders/materials/pbr_material.hlsli`).
   - **Scope**:
     - Add a new `MaterialEditorPanel` dockable panel powered by `@xyflow/react` + split live HLSL preview pane.
