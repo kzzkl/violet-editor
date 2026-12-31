@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { profilerStream } from '@/profiler/profilerStream';
 import { WebSocketTransport } from '@/protocol/client';
 import { MockTransport } from '@/protocol/mock_client';
 import type {
@@ -33,9 +34,7 @@ interface EditorStoreState {
   inspectedComponents: ComponentSchema[];
   rendererState: RendererState | null;
   rdgGraph: RdgGraphSnapshot | null;
-  latestProfilerFrame: ProfilerFrame | null;
   profilerPaused: boolean;
-  frameTimeHistory: number[];
   logs: LogEntry[];
   viewportDebugModes: Record<string, ViewportDebugMode>;
   viewportRects: Record<string, ViewportRect>;
@@ -67,9 +66,7 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
   inspectedComponents: [],
   rendererState: null,
   rdgGraph: null,
-  latestProfilerFrame: null,
   profilerPaused: false,
-  frameTimeHistory: [],
   logs: [],
   viewportDebugModes: { main: 'final' },
   viewportRects: {},
@@ -84,21 +81,11 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
       set({ connected });
     });
 
+    // WHY: P-005 & Hard Invariant #4 — never feed high-frequency (15-60Hz) `profiler.frame`
+    // samples into Zustand/React state. Route directly into the non-reactive ring buffer so
+    // Canvas 2D views render via rAF with zero per-frame React re-renders.
     editorTransport.onNotification('profiler.frame', (raw) => {
-      if (get().profilerPaused) {
-        return;
-      }
-      const frame = raw as ProfilerFrame;
-      set((state) => {
-        const nextHistory = [...state.frameTimeHistory, frame.frameTimeMs];
-        if (nextHistory.length > 120) {
-          nextHistory.shift();
-        }
-        return {
-          latestProfilerFrame: frame,
-          frameTimeHistory: nextHistory,
-        };
-      });
+      profilerStream.pushFrame(raw as ProfilerFrame);
     });
 
     editorTransport.onNotification('log.batch', (raw) => {
@@ -211,7 +198,10 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
     set({ rdgGraph });
   },
 
-  setProfilerPaused: (paused) => set({ profilerPaused: paused }),
+  setProfilerPaused: (paused) => {
+    profilerStream.setPaused(paused);
+    set({ profilerPaused: paused });
+  },
 
   clearLogs: () => set({ logs: [] }),
 

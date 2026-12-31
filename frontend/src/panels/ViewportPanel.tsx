@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, Eye, Grid } from 'lucide-react';
+import { ProfilerViewportBadge } from '@/panels/profiler/ProfilerHudBadge';
 import { useEditorStore } from '@/stores/editorStore';
 import type { ViewportDebugMode } from '@/protocol/types';
 
@@ -24,7 +25,6 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({ viewportId = 'main
 
   const mode = useEditorStore((s) => s.mode);
   const rendererState = useEditorStore((s) => s.rendererState);
-  const latestFrame = useEditorStore((s) => s.latestProfilerFrame);
   const debugMode = useEditorStore((s) => s.viewportDebugModes[viewportId] ?? 'final');
   const updateViewportRect = useEditorStore((s) => s.updateViewportRect);
   const removeViewportRect = useEditorStore((s) => s.removeViewportRect);
@@ -91,11 +91,7 @@ export const ViewportPanel: React.FC<ViewportPanelProps> = ({ viewportId = 'main
         <div className="flex items-center gap-3 text-[11px] font-mono text-zinc-400">
           <span>{rendererState?.activeRenderer === 'path_tracing' ? 'Path Tracing' : 'Deferred'}</span>
           <span>{sizeText}</span>
-          {latestFrame && (
-            <span className="text-emerald-400">
-              {latestFrame.fps.toFixed(0)} FPS ({latestFrame.frameTimeMs.toFixed(2)} ms)
-            </span>
-          )}
+          <ProfilerViewportBadge />
         </div>
       </div>
 

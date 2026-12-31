@@ -11,6 +11,7 @@ import { HierarchyPanel } from '@/panels/HierarchyPanel';
 import { InspectorPanel } from '@/panels/InspectorPanel';
 import { MaterialEditorPanel } from '@/panels/MaterialEditorPanel';
 import { ProfilerPanel } from '@/panels/ProfilerPanel';
+import { ProfilerFooterBadge } from '@/panels/profiler/ProfilerHudBadge';
 import { RdgGraphPanel } from '@/panels/RdgGraphPanel';
 import { RendererPanel } from '@/panels/RendererPanel';
 import { ViewportPanel } from '@/panels/ViewportPanel';
@@ -102,7 +103,6 @@ export const EditorShell: React.FC = () => {
   const initialize = useEditorStore((s) => s.initialize);
   const mode = useEditorStore((s) => s.mode);
   const connected = useEditorStore((s) => s.connected);
-  const latestFrame = useEditorStore((s) => s.latestProfilerFrame);
   const rendererState = useEditorStore((s) => s.rendererState);
   const undo = useEditorStore((s) => s.undo);
   const redo = useEditorStore((s) => s.redo);
@@ -260,13 +260,7 @@ export const EditorShell: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
-          {latestFrame && (
-            <>
-              <span>Frame #{latestFrame.frameIndex}</span>
-              <span className="text-emerald-400">{latestFrame.fps.toFixed(1)} FPS</span>
-              <span className="text-violet-300">{latestFrame.frameTimeMs.toFixed(2)} ms</span>
-            </>
-          )}
+          <ProfilerFooterBadge />
         </div>
       </footer>
     </div>

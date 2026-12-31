@@ -1,13 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EditorTransport } from '@/protocol/types';
 
-async function loadFreshStoreModule() {
+async function loadFreshStoreModules() {
   vi.resetModules();
-  return import('@/stores/editorStore');
+  const [storeModule, streamModule] = await Promise.all([
+    import('@/stores/editorStore'),
+    import('@/profiler/profilerStream'),
+  ]);
+  return {
+    ...storeModule,
+    profilerStream: streamModule.profilerStream,
+  };
 }
 
 describe('useEditorStore', () => {
   let activeTransport: EditorTransport | null = null;
+  let resetStream: (() => void) | null = null;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -16,12 +24,15 @@ describe('useEditorStore', () => {
   afterEach(() => {
     activeTransport?.disconnect();
     activeTransport = null;
+    resetStream?.();
+    resetStream = null;
     vi.useRealTimers();
   });
 
   it('initializes mock workspace state and selects the first scene entity', async () => {
-    const { useEditorStore, editorTransport } = await loadFreshStoreModule();
+    const { useEditorStore, editorTransport, profilerStream } = await loadFreshStoreModules();
     activeTransport = editorTransport;
+    resetStream = () => profilerStream.reset();
 
     await useEditorStore.getState().initialize();
     // Calling initialize() again should be a no-op.
@@ -39,8 +50,9 @@ describe('useEditorStore', () => {
   });
 
   it('selects entities and propagates property edits optimistically and to transport', async () => {
-    const { useEditorStore, editorTransport } = await loadFreshStoreModule();
+    const { useEditorStore, editorTransport, profilerStream } = await loadFreshStoreModules();
     activeTransport = editorTransport;
+    resetStream = () => profilerStream.reset();
     await useEditorStore.getState().initialize();
 
     await useEditorStore.getState().selectEntity(2);
@@ -63,8 +75,9 @@ describe('useEditorStore', () => {
   });
 
   it('updates renderer configuration, viewport rects, debug modes, and logs', async () => {
-    const { useEditorStore, editorTransport } = await loadFreshStoreModule();
+    const { useEditorStore, editorTransport, profilerStream } = await loadFreshStoreModules();
     activeTransport = editorTransport;
+    resetStream = () => profilerStream.reset();
     await useEditorStore.getState().initialize();
 
     await useEditorStore.getState().setActiveRenderer('path_tracing');
@@ -95,17 +108,43 @@ describe('useEditorStore', () => {
     expect(useEditorStore.getState().logs).toEqual([]);
   });
 
-  it('caps profiler frameTimeHistory at 120 samples and respects pause toggle', async () => {
-    const { useEditorStore, editorTransport } = await loadFreshStoreModule();
+  it('routes profiler.frame into non-reactive profilerStream with zero Zustand subscriber calls and respects pause', async () => {
+    const { useEditorStore, editorTransport, profilerStream } = await loadFreshStoreModules();
     activeTransport = editorTransport;
+    resetStream = () => profilerStream.reset();
     await useEditorStore.getState().initialize();
 
-    vi.advanceTimersByTime(130 * 100);
-    expect(useEditorStore.getState().frameTimeHistory).toHaveLength(120);
+    const storeSubscriber = vi.fn();
+    const unsubscribe = useEditorStore.subscribe(storeSubscriber);
 
-    const frozenFrameIndex = useEditorStore.getState().latestProfilerFrame?.frameIndex;
-    useEditorStore.getState().setProfilerPaused(true);
-    vi.advanceTimersByTime(500);
-    expect(useEditorStore.getState().latestProfilerFrame?.frameIndex).toBe(frozenFrameIndex);
+    try {
+      // Simulate a burst of 260 profiler frames (exceeding default 240 ring buffer capacity).
+      vi.advanceTimersByTime(260 * 100);
+
+      expect(profilerStream.size).toBe(240);
+      expect(profilerStream.getLatestFrame()?.frameIndex).toBe(260);
+      // Hard Invariant #4 / P-005: high-frequency profiler frames must NEVER trigger Zustand updates.
+      expect(storeSubscriber).toHaveBeenCalledTimes(0);
+
+      // Pause toggle updates Zustand once and stops new frames from entering profilerStream.
+      const frozenFrameIndex = profilerStream.getLatestFrame()?.frameIndex;
+      useEditorStore.getState().setProfilerPaused(true);
+      expect(profilerStream.isPaused()).toBe(true);
+      expect(storeSubscriber).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(500);
+      expect(profilerStream.getLatestFrame()?.frameIndex).toBe(frozenFrameIndex);
+      expect(storeSubscriber).toHaveBeenCalledTimes(1);
+
+      // Resuming re-enables ingestion into profilerStream without per-frame Zustand churn.
+      useEditorStore.getState().setProfilerPaused(false);
+      expect(storeSubscriber).toHaveBeenCalledTimes(2);
+
+      vi.advanceTimersByTime(300);
+      expect(profilerStream.getLatestFrame()?.frameIndex).toBeGreaterThan(frozenFrameIndex ?? 0);
+      expect(storeSubscriber).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
   });
 });
