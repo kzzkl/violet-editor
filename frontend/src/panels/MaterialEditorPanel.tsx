@@ -20,21 +20,20 @@ import {
   Copy,
   Download,
   Eye,
-  EyeOff,
   FileDown,
   FileUp,
-  PanelLeft,
-  Plus,
+  Layers,
+  PanelRightClose,
+  PanelTop,
   Redo2,
   RotateCcw,
-  Search,
   Sparkles,
   Undo2,
   Unlink,
   X,
 } from 'lucide-react';
+import { SplitHandle } from '@/components/controls/SplitHandle';
 import { compileMaterialGraphToGlsl } from '@/material/glslCompiler';
-import { CATEGORY_META, NODE_CATALOG } from '@/material/nodeRegistry';
 import {
   MATERIAL_PRESETS,
   getMaterialPreset,
@@ -50,9 +49,9 @@ import type {
   CodegenMode,
   MaterialNodeKind,
   MaterialNodeParams,
-  NodeCategory,
 } from '@/material/types';
 import { MaterialFlowNode } from './material/MaterialFlowNode';
+import { findClosestEdgeInContainer } from './material/edgeHitTest';
 import {
   createInitialMaterialEditorState,
   flowToMaterialGraph,
@@ -64,17 +63,46 @@ import { MaterialNodeContext, type MaterialNodeContextValue } from './material/M
 import { MaterialPreviewCanvas } from './material/MaterialPreviewCanvas';
 import { NodeSearchPopup } from './material/NodeSearchPopup';
 import { isEditableEventTarget } from './material/nodeSearch';
+import {
+  DEFAULT_MATERIAL_SPLIT,
+  clampMaterialSplit,
+  loadMaterialSplit,
+  saveMaterialSplit,
+  toggleRightTab,
+  type MaterialRightTab,
+  type MaterialSplitLayout,
+} from './material/splitLayout';
 
 const NODE_TYPES: NodeTypes = {
   materialNode: MaterialFlowNode,
 };
 
-const PALETTE_CATEGORIES: NodeCategory[] = ['parameter', 'input', 'math', 'utility'];
-
 const CODEGEN_TABS: Array<{ mode: CodegenMode; label: string }> = [
   { mode: 'full_hlsli', label: 'Full .hlsli' },
   { mode: 'surface_only', label: 'evaluate_surface' },
   { mode: 'cpp_header', label: 'C++ Header' },
+];
+
+const RIGHT_RAIL_TABS: Array<{
+  id: MaterialRightTab;
+  label: string;
+  title: string;
+  icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'preview', label: 'Preview', title: 'Material 3D Preview (click again to hide)', icon: Eye },
+  { id: 'code', label: 'Code', title: 'Generated HLSL / C++ Code (click again to hide)', icon: Code2 },
+  {
+    id: 'layout',
+    label: 'Layout',
+    title: 'Diagnostics & Constant Buffer Layout (click again to hide)',
+    icon: Layers,
+  },
+  {
+    id: 'split',
+    label: 'Split',
+    title: 'Combined Preview + Code + Layout (click again to hide)',
+    icon: PanelTop,
+  },
 ];
 
 function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
@@ -100,18 +128,22 @@ interface QuickAddState {
 export const MaterialEditorPanel: React.FC = () => {
   const [state, dispatch] = useReducer(materialEditorReducer, undefined, initMaterialEditorState);
   const [codegenMode, setCodegenMode] = useState<CodegenMode>('full_hlsli');
-  const [paletteOpen, setPaletteOpen] = useState(true);
-  const [previewOpen, setPreviewOpen] = useState(true);
-  const [paletteQuery, setPaletteQuery] = useState('');
+  const [splitLayout, setSplitLayout] = useState<MaterialSplitLayout>(() => loadMaterialSplit());
+  const [workspaceWidth, setWorkspaceWidth] = useState<number | undefined>(undefined);
+  const [rightPaneHeight, setRightPaneHeight] = useState<number | undefined>(undefined);
   const [copied, setCopied] = useState(false);
   const [selectedPreset, setSelectedPreset] = useState<MaterialPresetId | ''>('');
   const [ioNotice, setIoNotice] = useState<{ kind: 'error' | 'info'; message: string } | null>(null);
   const [quickAdd, setQuickAdd] = useState<QuickAddState | null>(null);
 
   const panelRootRef = useRef<HTMLDivElement | null>(null);
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+  const rightPaneRef = useRef<HTMLElement | null>(null);
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const rfInstanceRef = useRef<ReactFlowInstance<MaterialFlowNodeType, Edge> | null>(null);
+  const hoveredEdgeElRef = useRef<Element | null>(null);
+  const splitDragOriginRef = useRef<MaterialSplitLayout>(DEFAULT_MATERIAL_SPLIT);
 
   // Tracks whether an edge drag-reconnect landed on a valid handle; if dropped on empty canvas, disconnect it.
   const edgeReconnectSuccessfulRef = useRef(true);
@@ -132,9 +164,81 @@ export const MaterialEditorPanel: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [currentGraph, dragSnapshot]);
 
+  // Persist user-resized split sizes & active/collapsed tab state in LocalStorage.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveMaterialSplit(splitLayout);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [splitLayout]);
+
+  const activeRightTab = splitLayout.activeTab;
+
+  // Track container dimensions so pane sizes stay safely clamped when Dockview panels resize.
+  useEffect(() => {
+    const ws = workspaceRef.current;
+    if (!ws || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target === ws) {
+          setWorkspaceWidth(entry.contentRect.width);
+        } else if (entry.target === rightPaneRef.current) {
+          setRightPaneHeight(entry.contentRect.height);
+        }
+      }
+    });
+    observer.observe(ws);
+    if (rightPaneRef.current) {
+      observer.observe(rightPaneRef.current);
+    }
+    return () => observer.disconnect();
+  }, [activeRightTab]);
+
+  const effectiveSplit = useMemo(
+    () =>
+      clampMaterialSplit(splitLayout, {
+        workspaceWidth,
+        rightPaneHeight,
+      }),
+    [splitLayout, workspaceWidth, rightPaneHeight],
+  );
+
+  const beginSplitDrag = useCallback(() => {
+    splitDragOriginRef.current = effectiveSplit;
+  }, [effectiveSplit]);
+
+  const updateSplitFromDrag = useCallback(
+    (patch: Partial<MaterialSplitLayout>) => {
+      setSplitLayout(
+        clampMaterialSplit(
+          { ...splitDragOriginRef.current, ...patch },
+          {
+            workspaceWidth: workspaceRef.current?.getBoundingClientRect().width ?? workspaceWidth,
+            rightPaneHeight:
+              rightPaneRef.current?.getBoundingClientRect().height ?? rightPaneHeight,
+          },
+        ),
+      );
+    },
+    [rightPaneHeight, workspaceWidth],
+  );
+
+  const handleToggleRightTab = useCallback((tab: MaterialRightTab) => {
+    setSplitLayout((prev) => ({
+      ...prev,
+      activeTab: toggleRightTab(prev.activeTab, tab),
+    }));
+  }, []);
+
+  const handleCollapseRightPane = useCallback(() => {
+    setSplitLayout((prev) => ({ ...prev, activeTab: null }));
+  }, []);
+
+  const previewVisible = activeRightTab === 'preview' || activeRightTab === 'split';
+
   const glslResult = useMemo(
-    () => (previewOpen ? compileMaterialGraphToGlsl(currentGraph) : null),
-    [previewOpen, currentGraph],
+    () => (previewVisible ? compileMaterialGraphToGlsl(currentGraph) : null),
+    [previewVisible, currentGraph],
   );
 
   const errorNodeIds = useMemo(() => {
@@ -211,18 +315,94 @@ export const MaterialEditorPanel: React.FC = () => {
     edgeReconnectSuccessfulRef.current = true;
   }, []);
 
-  const handleEdgeDoubleClick = useCallback((_event: React.MouseEvent, edge: Edge) => {
-    dispatch({ type: 'REMOVE_EDGE', edgeId: edge.id });
+  const clearHoveredEdge = useCallback(() => {
+    if (hoveredEdgeElRef.current) {
+      hoveredEdgeElRef.current.classList.remove('ve-edge-hovered');
+      hoveredEdgeElRef.current = null;
+    }
   }, []);
 
-  const handleEdgeContextMenu = useCallback((event: React.MouseEvent, edge: Edge) => {
-    event.preventDefault();
-    dispatch({ type: 'REMOVE_EDGE', edgeId: edge.id });
-  }, []);
+  useEffect(() => clearHoveredEdge, [clearHoveredEdge]);
+
+  const findClosestEdgeAtClient = useCallback(
+    (clientX: number, clientY: number, maxScreenPx = 14) => {
+      const rf = rfInstanceRef.current;
+      const container = canvasWrapperRef.current;
+      if (!rf || !container) return null;
+      const flowPt = rf.screenToFlowPosition({ x: clientX, y: clientY });
+      const zoom = Math.max(rf.getZoom(), 0.25);
+      return findClosestEdgeInContainer(container, flowPt, maxScreenPx / zoom);
+    },
+    [],
+  );
+
+  const handleCanvasMouseMove = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      // Skip edge hover highlight while dragging/panning or hovering directly over a node body.
+      if (
+        event.buttons !== 0 ||
+        (event.target instanceof Element && event.target.closest('.react-flow__node'))
+      ) {
+        clearHoveredEdge();
+        return;
+      }
+      const match = findClosestEdgeAtClient(event.clientX, event.clientY, 12);
+      const nextEl = match?.element ?? null;
+      if (nextEl === hoveredEdgeElRef.current) return;
+      clearHoveredEdge();
+      if (nextEl) {
+        nextEl.classList.add('ve-edge-hovered');
+        hoveredEdgeElRef.current = nextEl;
+      }
+    },
+    [clearHoveredEdge, findClosestEdgeAtClient],
+  );
+
+  const handleEdgeClick = useCallback(
+    (event: React.MouseEvent, edge: Edge) => {
+      // Override SVG painter's-order hit-testing with exact nearest-curve selection.
+      const closest = findClosestEdgeAtClient(event.clientX, event.clientY, 16);
+      const targetId = closest?.id ?? edge.id;
+      dispatch({ type: 'SELECT_ONLY_EDGE', edgeId: targetId });
+    },
+    [findClosestEdgeAtClient],
+  );
+
+  const handleEdgeDoubleClick = useCallback(
+    (event: React.MouseEvent, edge: Edge) => {
+      const closest = findClosestEdgeAtClient(event.clientX, event.clientY, 16);
+      dispatch({ type: 'REMOVE_EDGE', edgeId: closest?.id ?? edge.id });
+      clearHoveredEdge();
+    },
+    [clearHoveredEdge, findClosestEdgeAtClient],
+  );
+
+  const handleEdgeContextMenu = useCallback(
+    (event: React.MouseEvent, edge: Edge) => {
+      event.preventDefault();
+      const closest = findClosestEdgeAtClient(event.clientX, event.clientY, 16);
+      dispatch({ type: 'REMOVE_EDGE', edgeId: closest?.id ?? edge.id });
+      clearHoveredEdge();
+    },
+    [clearHoveredEdge, findClosestEdgeAtClient],
+  );
+
+  const handlePaneClick = useCallback(
+    (event: React.MouseEvent) => {
+      setQuickAdd(null);
+      // When zoomed out, the 10px flow-space SVG stroke shrinks in screen pixels;
+      // allow selecting a wire within 10 screen pixels of the click.
+      const closest = findClosestEdgeAtClient(event.clientX, event.clientY, 10);
+      if (closest) {
+        dispatch({ type: 'SELECT_ONLY_EDGE', edgeId: closest.id });
+      }
+    },
+    [findClosestEdgeAtClient],
+  );
 
   const handleAddNode = useCallback(
-    (kind: MaterialNodeKind, position?: { x: number; y: number }) => {
-      dispatch({ type: 'ADD_NODE', kind, position });
+    (kind: MaterialNodeKind, position?: { x: number; y: number }, avoidOverlap = false) => {
+      dispatch({ type: 'ADD_NODE', kind, position, avoidOverlap });
     },
     [],
   );
@@ -283,8 +463,8 @@ export const MaterialEditorPanel: React.FC = () => {
     const wrapper = canvasWrapperRef.current;
     if (!wrapper) return;
     const rect = wrapper.getBoundingClientRect();
-    const popupWidth = 264;
-    const popupHeight = 300;
+    const popupWidth = 296;
+    const popupHeight = 340;
     const relX = Math.max(8, Math.min(clientX - rect.left, Math.max(8, rect.width - popupWidth)));
     const relY = Math.max(8, Math.min(clientY - rect.top, Math.max(8, rect.height - popupHeight)));
 
@@ -334,7 +514,10 @@ export const MaterialEditorPanel: React.FC = () => {
 
   const handleQuickAddSelect = useCallback(
     (kind: MaterialNodeKind) => {
-      handleAddNode(kind, quickAdd?.flowPosition);
+      const targetPos = quickAdd?.flowPosition
+        ? { x: quickAdd.flowPosition.x - 105, y: quickAdd.flowPosition.y - 20 }
+        : undefined;
+      handleAddNode(kind, targetPos, true);
       setQuickAdd(null);
     },
     [handleAddNode, quickAdd],
@@ -370,23 +553,130 @@ export const MaterialEditorPanel: React.FC = () => {
     downloadTextFile(`${compileResult.materialName}.hpp`, compileResult.cppHeader);
   }, [compileResult.cppHeader, compileResult.materialName]);
 
-  const filteredCatalogByCategory = useMemo(() => {
-    const q = paletteQuery.trim().toLowerCase();
-    return PALETTE_CATEGORIES.map((category) => ({
-      category,
-      items: NODE_CATALOG.filter(
-        (def) =>
-          def.category === category &&
-          (q.length === 0 ||
-            def.title.toLowerCase().includes(q) ||
-            def.description.toLowerCase().includes(q)),
-      ),
-    })).filter((group) => group.items.length > 0);
-  }, [paletteQuery]);
-
   const errorCount = compileResult.diagnostics.filter((d) => d.severity === 'error').length;
   const warningCount = compileResult.diagnostics.filter((d) => d.severity === 'warning').length;
   const codeLines = useMemo(() => activeCode.replace(/\n$/, '').split('\n'), [activeCode]);
+
+  const renderCodeSection = (fillAll: boolean) => (
+    <div className={`flex flex-col min-h-0 ${fillAll ? 'flex-1' : 'flex-1'}`}>
+      <div className="flex items-center justify-between px-2 py-1 border-b border-zinc-800 bg-[#18181f] shrink-0">
+        <div className="flex items-center gap-1">
+          <Code2 className="w-3.5 h-3.5 text-violet-400 mr-1" />
+          {CODEGEN_TABS.map((tab) => (
+            <button
+              key={tab.mode}
+              type="button"
+              onClick={() => setCodegenMode(tab.mode)}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
+                codegenMode === tab.mode
+                  ? 'bg-violet-600/30 text-violet-200 border border-violet-500/40'
+                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {codegenMode === 'cpp_header' && (
+          <button
+            type="button"
+            onClick={handleExportCpp}
+            disabled={!compileResult.ok}
+            className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-[10px] text-zinc-200 cursor-pointer"
+          >
+            <Download className="w-3 h-3" />
+            .hpp
+          </button>
+        )}
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-auto p-2 font-mono text-[11px] leading-[1.45] select-text bg-[#101015]">
+        <table className="w-full border-collapse">
+          <tbody>
+            {codeLines.map((line, idx) => (
+              <tr key={idx} className="hover:bg-zinc-900/60">
+                <td className="w-8 pr-2.5 text-right text-zinc-600 select-none align-top">
+                  {idx + 1}
+                </td>
+                <td className="whitespace-pre text-zinc-200">{line || ' '}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+
+  const renderDiagnosticsAndLayout = (fillAll: boolean) => (
+    <div
+      style={fillAll ? undefined : { height: effectiveSplit.footerHeight }}
+      className={`${fillAll ? 'flex-1 min-h-0' : 'shrink-0'} bg-[#17171d] overflow-y-auto`}
+    >
+      {compileResult.diagnostics.length > 0 && (
+        <div className="p-2 border-b border-zinc-800/80 space-y-1">
+          {compileResult.diagnostics.map((d, idx) => (
+            <div
+              key={`${d.code}_${idx}`}
+              className={`flex items-start gap-1.5 text-[10px] font-mono px-1.5 py-1 rounded ${
+                d.severity === 'error'
+                  ? 'bg-rose-500/10 text-rose-300 border border-rose-500/20'
+                  : 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
+              }`}
+            >
+              {d.severity === 'error' ? (
+                <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+              )}
+              <span>
+                <strong>[{d.code}]</strong> {d.message}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="p-2">
+        <div className="flex items-center justify-between text-[10px] text-zinc-400 mb-1.5">
+          <span className="font-semibold uppercase tracking-wider">
+            Constant Layout ({compileResult.stats.constantBytes} bytes)
+          </span>
+          <span className="font-mono">
+            Active: {compileResult.stats.activeNodes}/{compileResult.stats.totalNodes}
+            {compileResult.stats.prunedNodes > 0
+              ? ` · Pruned: ${compileResult.stats.prunedNodes}`
+              : ''}
+            {warningCount > 0 ? ` · ${warningCount} warn` : ''}
+          </span>
+        </div>
+
+        {compileResult.constantLayout.length === 0 ? (
+          <div className="text-[10px] text-zinc-500 font-mono">
+            No exposed material constants.
+          </div>
+        ) : (
+          <div className="space-y-0.5 font-mono text-[10px]">
+            {compileResult.constantLayout.map((field) => (
+              <div
+                key={field.name}
+                className="flex items-center justify-between px-1.5 py-0.5 rounded bg-[#121218] text-zinc-300"
+              >
+                <span className="truncate">
+                  <span className="text-violet-300">{field.hlslType}</span> {field.name}
+                </span>
+                <span className="text-zinc-500 shrink-0 ml-2">
+                  +{field.offset}B ({field.size}B)
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const activeTabMeta = RIGHT_RAIL_TABS.find((t) => t.id === activeRightTab);
 
   return (
     <div
@@ -413,20 +703,6 @@ export const MaterialEditorPanel: React.FC = () => {
       {/* Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 border-b border-zinc-800 bg-[#17171d] shrink-0">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => setPaletteOpen((v) => !v)}
-            title="Toggle Node Library"
-            className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] cursor-pointer ${
-              paletteOpen
-                ? 'bg-violet-600/25 text-violet-200 border border-violet-500/40'
-                : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-            }`}
-          >
-            <PanelLeft className="w-3.5 h-3.5" />
-            Nodes
-          </button>
-
           <div className="flex items-center gap-1">
             <span className="text-[11px] text-zinc-400">Material:</span>
             <input
@@ -529,25 +805,18 @@ export const MaterialEditorPanel: React.FC = () => {
               OK · {compileResult.stats.constantCount} const ({compileResult.stats.constantBytes} B)
             </span>
           ) : (
-            <span className="flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] font-mono">
+            <button
+              type="button"
+              onClick={() =>
+                setSplitLayout((prev) => ({ ...prev, activeTab: 'layout' }))
+              }
+              title="Click to inspect compilation errors"
+              className="flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-[10px] font-mono cursor-pointer"
+            >
               <AlertCircle className="w-3 h-3" />
               {errorCount} Error{errorCount === 1 ? '' : 's'}
-            </span>
+            </button>
           )}
-
-          <button
-            type="button"
-            onClick={() => setPreviewOpen((v) => !v)}
-            title="Toggle WebGL2 PBR Preview"
-            className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] cursor-pointer ${
-              previewOpen
-                ? 'bg-violet-600/25 text-violet-200 border border-violet-500/40'
-                : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-            }`}
-          >
-            {previewOpen ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-            Preview
-          </button>
 
           <button
             type="button"
@@ -591,62 +860,15 @@ export const MaterialEditorPanel: React.FC = () => {
         </div>
       )}
 
-      {/* Main Workspace: Node Palette + ReactFlow Canvas + Preview & Live HLSL Pane */}
-      <div className="flex flex-1 min-h-0 w-full overflow-hidden">
-        {/* Left Node Palette */}
-        {paletteOpen && (
-          <aside className="w-48 shrink-0 flex flex-col border-r border-zinc-800 bg-[#17171d]">
-            <div className="p-2 border-b border-zinc-800">
-              <div className="flex items-center gap-1.5 px-2 h-6 rounded bg-[#111116] border border-zinc-700/80">
-                <Search className="w-3 h-3 text-zinc-500 shrink-0" />
-                <input
-                  type="text"
-                  value={paletteQuery}
-                  onChange={(e) => setPaletteQuery(e.target.value)}
-                  placeholder="Filter nodes..."
-                  className="w-full bg-transparent text-[11px] text-zinc-200 outline-none placeholder:text-zinc-500"
-                />
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-2 space-y-3">
-              {filteredCatalogByCategory.map(({ category, items }) => {
-                const meta = CATEGORY_META[category];
-                return (
-                  <div key={category} className="space-y-1">
-                    <div className="flex items-center gap-1.5 px-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                      <span
-                        className="w-1.5 h-1.5 rounded-full"
-                        style={{ backgroundColor: meta.accent }}
-                      />
-                      {meta.label}
-                    </div>
-                    <div className="space-y-0.5">
-                      {items.map((def) => (
-                        <button
-                          key={def.kind}
-                          type="button"
-                          title={def.description}
-                          onClick={() => handleAddNode(def.kind)}
-                          className="w-full flex items-center justify-between px-2 py-1 rounded text-left text-[11px] text-zinc-200 hover:bg-zinc-800/90 cursor-pointer group"
-                        >
-                          <span className="truncate">{def.title}</span>
-                          <Plus className="w-3 h-3 text-zinc-500 group-hover:text-violet-400 shrink-0" />
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </aside>
-        )}
-
-        {/* Center Node Graph Canvas */}
+      {/* Main Workspace: Full-Width Node Graph Canvas + Collapsible Tabbed Side Drawer + Right Edge Tab Rail */}
+      <div ref={workspaceRef} className="flex flex-1 min-h-0 w-full overflow-hidden">
+        {/* Node Graph Canvas */}
         <div
           ref={canvasWrapperRef}
           tabIndex={0}
           className="relative flex-1 min-w-0 h-full bg-[#121217] outline-none"
+          onMouseMove={handleCanvasMouseMove}
+          onMouseLeave={clearHoveredEdge}
           onMouseDown={(e) => {
             if (quickAdd) return;
             // Ensure keyboard shortcuts (Space / Ctrl+Z) route to this panel after interacting with canvas.
@@ -669,16 +891,17 @@ export const MaterialEditorPanel: React.FC = () => {
               onReconnectStart={handleReconnectStart}
               onReconnect={handleReconnect}
               onReconnectEnd={handleReconnectEnd}
+              onEdgeClick={handleEdgeClick}
               onEdgeDoubleClick={handleEdgeDoubleClick}
               onEdgeContextMenu={handleEdgeContextMenu}
               onPaneContextMenu={handlePaneContextMenu}
-              onPaneClick={() => setQuickAdd(null)}
+              onPaneClick={handlePaneClick}
               isValidConnection={isValidConnection}
               panActivationKeyCode={null}
               edgesReconnectable
               edgesFocusable
               elevateEdgesOnSelect
-              reconnectRadius={24}
+              reconnectRadius={12}
               fitView
               colorMode="dark"
               deleteKeyCode={['Backspace', 'Delete']}
@@ -702,127 +925,168 @@ export const MaterialEditorPanel: React.FC = () => {
           )}
 
           <div className="pointer-events-none absolute bottom-2 left-12 px-2 py-0.5 rounded bg-[#17171d]/85 border border-zinc-800/90 text-[10px] text-zinc-400">
-            Quick add: Right-click / Space · Undo/Redo: Ctrl+Z / Ctrl+Shift+Z · Disconnect: drag off / double-click
+            Add node: Right-click / Space · Undo/Redo: Ctrl+Z / Ctrl+Shift+Z · Disconnect: drag off / double-click
           </div>
         </div>
 
-        {/* Right Pane: Optional WebGL2 PBR Preview + Live HLSL / C++ Code Output */}
-        <section className="w-[42%] min-w-[340px] max-w-[640px] shrink-0 flex flex-col border-l border-zinc-800 bg-[#141419]">
-          {previewOpen && glslResult && <MaterialPreviewCanvas glslResult={glslResult} />}
+        {/* Collapsible & Resizable Right Tabbed Side Drawer */}
+        {activeRightTab !== null && (
+          <>
+            <SplitHandle
+              orientation="vertical"
+              label="Resize Side Panel"
+              onDragStart={beginSplitDrag}
+              onDrag={(dx) =>
+                updateSplitFromDrag({
+                  rightPaneWidth: splitDragOriginRef.current.rightPaneWidth - dx,
+                })
+              }
+              onReset={() =>
+                setSplitLayout((prev) => ({
+                  ...prev,
+                  rightPaneWidth: DEFAULT_MATERIAL_SPLIT.rightPaneWidth,
+                }))
+              }
+            />
 
-          {/* Preview Header & Mode Tabs */}
-          <div className="flex items-center justify-between px-2 py-1 border-b border-zinc-800 bg-[#18181f]">
-            <div className="flex items-center gap-1">
-              <Code2 className="w-3.5 h-3.5 text-violet-400 mr-1" />
-              {CODEGEN_TABS.map((tab) => (
-                <button
-                  key={tab.mode}
-                  type="button"
-                  onClick={() => setCodegenMode(tab.mode)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
-                    codegenMode === tab.mode
-                      ? 'bg-violet-600/30 text-violet-200 border border-violet-500/40'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {codegenMode === 'cpp_header' && (
-              <button
-                type="button"
-                onClick={handleExportCpp}
-                disabled={!compileResult.ok}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-[10px] text-zinc-200 cursor-pointer"
-              >
-                <Download className="w-3 h-3" />
-                .hpp
-              </button>
-            )}
-          </div>
-
-          {/* Code Output */}
-          <div className="flex-1 min-h-0 overflow-auto p-2 font-mono text-[11px] leading-[1.45] select-text bg-[#101015]">
-            <table className="w-full border-collapse">
-              <tbody>
-                {codeLines.map((line, idx) => (
-                  <tr key={idx} className="hover:bg-zinc-900/60">
-                    <td className="w-8 pr-2.5 text-right text-zinc-600 select-none align-top">
-                      {idx + 1}
-                    </td>
-                    <td className="whitespace-pre text-zinc-200">{line || ' '}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Diagnostics & Constant Layout Footer */}
-          <div className="border-t border-zinc-800 bg-[#17171d] max-h-44 overflow-y-auto">
-            {compileResult.diagnostics.length > 0 && (
-              <div className="p-2 border-b border-zinc-800/80 space-y-1">
-                {compileResult.diagnostics.map((d, idx) => (
-                  <div
-                    key={`${d.code}_${idx}`}
-                    className={`flex items-start gap-1.5 text-[10px] font-mono px-1.5 py-1 rounded ${
-                      d.severity === 'error'
-                        ? 'bg-rose-500/10 text-rose-300 border border-rose-500/20'
-                        : 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
-                    }`}
-                  >
-                    {d.severity === 'error' ? (
-                      <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
-                    ) : (
-                      <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-                    )}
-                    <span>
-                      <strong>[{d.code}]</strong> {d.message}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="p-2">
-              <div className="flex items-center justify-between text-[10px] text-zinc-400 mb-1">
-                <span className="font-semibold uppercase tracking-wider">
-                  Constant Layout ({compileResult.stats.constantBytes} bytes)
-                </span>
-                <span className="font-mono">
-                  Active: {compileResult.stats.activeNodes}/{compileResult.stats.totalNodes}
-                  {compileResult.stats.prunedNodes > 0
-                    ? ` · Pruned: ${compileResult.stats.prunedNodes}`
-                    : ''}
-                  {warningCount > 0 ? ` · ${warningCount} warn` : ''}
-                </span>
-              </div>
-
-              {compileResult.constantLayout.length === 0 ? (
-                <div className="text-[10px] text-zinc-500 font-mono">
-                  No exposed material constants.
+            <section
+              ref={rightPaneRef}
+              style={{ width: effectiveSplit.rightPaneWidth }}
+              className="shrink-0 flex flex-col min-h-0 bg-[#141419]"
+            >
+              {/* Drawer Top Header with Collapse Button */}
+              <div className="flex items-center justify-between px-2.5 h-7 border-b border-zinc-800 bg-[#191921] shrink-0">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
+                  {activeTabMeta && <activeTabMeta.icon className="w-3.5 h-3.5 text-violet-400" />}
+                  <span>
+                    {activeRightTab === 'preview'
+                      ? 'Material Preview'
+                      : activeRightTab === 'code'
+                        ? 'Shader Code'
+                        : activeRightTab === 'layout'
+                          ? 'Diagnostics & Layout'
+                          : 'Preview & Shader Code'}
+                  </span>
                 </div>
-              ) : (
-                <div className="space-y-0.5 font-mono text-[10px]">
-                  {compileResult.constantLayout.map((field) => (
-                    <div
-                      key={field.name}
-                      className="flex items-center justify-between px-1.5 py-0.5 rounded bg-[#121218] text-zinc-300"
-                    >
-                      <span className="truncate">
-                        <span className="text-violet-300">{field.hlslType}</span> {field.name}
-                      </span>
-                      <span className="text-zinc-500 shrink-0 ml-2">
-                        +{field.offset}B ({field.size}B)
-                      </span>
-                    </div>
-                  ))}
+                <button
+                  type="button"
+                  onClick={handleCollapseRightPane}
+                  title="Hide side panel"
+                  aria-label="Hide side panel"
+                  className="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+                >
+                  <PanelRightClose className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* Active Tab Body */}
+              {activeRightTab === 'preview' && glslResult && (
+                <MaterialPreviewCanvas glslResult={glslResult} fillHeight />
+              )}
+
+              {activeRightTab === 'code' && renderCodeSection(true)}
+
+              {activeRightTab === 'layout' && renderDiagnosticsAndLayout(true)}
+
+              {activeRightTab === 'split' && (
+                <div className="flex-1 min-h-0 flex flex-col">
+                  {glslResult && (
+                    <>
+                      <MaterialPreviewCanvas
+                        glslResult={glslResult}
+                        canvasHeight={effectiveSplit.previewHeight}
+                      />
+                      <SplitHandle
+                        orientation="horizontal"
+                        label="Resize 3D Preview"
+                        onDragStart={beginSplitDrag}
+                        onDrag={(dy) =>
+                          updateSplitFromDrag({
+                            previewHeight: splitDragOriginRef.current.previewHeight + dy,
+                          })
+                        }
+                        onReset={() =>
+                          setSplitLayout((prev) => ({
+                            ...prev,
+                            previewHeight: DEFAULT_MATERIAL_SPLIT.previewHeight,
+                          }))
+                        }
+                      />
+                    </>
+                  )}
+
+                  {renderCodeSection(false)}
+
+                  <SplitHandle
+                    orientation="horizontal"
+                    label="Resize Diagnostics & Constant Layout"
+                    onDragStart={beginSplitDrag}
+                    onDrag={(dy) =>
+                      updateSplitFromDrag({
+                        footerHeight: splitDragOriginRef.current.footerHeight - dy,
+                      })
+                    }
+                    onReset={() =>
+                      setSplitLayout((prev) => ({
+                        ...prev,
+                        footerHeight: DEFAULT_MATERIAL_SPLIT.footerHeight,
+                      }))
+                    }
+                  />
+                  {renderDiagnosticsAndLayout(false)}
                 </div>
               )}
-            </div>
-          </div>
-        </section>
+            </section>
+          </>
+        )}
+
+        {/* Right Edge Collapsible Vertical Tab Rail (always accessible to expand/collapse tabs) */}
+        <aside
+          aria-label="Material side panel tabs"
+          className="w-9 shrink-0 flex flex-col items-center py-1.5 gap-1 border-l border-zinc-800 bg-[#16161d]"
+        >
+          {RIGHT_RAIL_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeRightTab === tab.id;
+            const showErrorDot = tab.id === 'layout' && errorCount > 0;
+            const showWarnDot = tab.id === 'layout' && errorCount === 0 && warningCount > 0;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                title={tab.title}
+                onClick={() => handleToggleRightTab(tab.id)}
+                className={`relative w-7 py-2 rounded flex flex-col items-center gap-1.5 cursor-pointer transition-colors ${
+                  isActive
+                    ? 'bg-violet-600/25 text-violet-200 border border-violet-500/50'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80 border border-transparent'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span
+                  className="text-[10px] font-medium tracking-wide leading-none"
+                  style={{ writingMode: 'vertical-rl' }}
+                >
+                  {tab.label}
+                </span>
+                {showErrorDot && (
+                  <span
+                    className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-rose-500"
+                    aria-label={`${errorCount} errors`}
+                  />
+                )}
+                {showWarnDot && (
+                  <span
+                    className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-400"
+                    aria-label={`${warningCount} warnings`}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </aside>
       </div>
     </div>
   );

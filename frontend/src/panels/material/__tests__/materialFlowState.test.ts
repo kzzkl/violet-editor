@@ -289,4 +289,54 @@ describe('materialFlowState reducer', () => {
     expect(filterNodeDefinitions('frsn')[0]?.kind).toBe('util_fresnel');
     expect(fuzzyScore('xyz', 'Fresnel')).toBe(-1);
   });
+
+  it('supports SELECT_ONLY_EDGE and avoids stacking when adding nodes at viewport center', () => {
+    let state = createInitialMaterialEditorState();
+
+    // SELECT_ONLY_EDGE clears node selection and selects only the requested wire without churning compileResult.
+    state = materialEditorReducer(state, {
+      type: 'NODES_CHANGE',
+      changes: [{ type: 'select', id: 'n_roughness', selected: true }],
+    });
+    const compileBeforeSelect = state.compileResult;
+    state = materialEditorReducer(state, {
+      type: 'SELECT_ONLY_EDGE',
+      edgeId: 'e_albedo_out',
+    });
+    expect(state.compileResult).toBe(compileBeforeSelect);
+    expect(state.nodes.some((n) => n.selected)).toBe(false);
+    expect(state.edges.filter((e) => e.selected).map((e) => e.id)).toEqual(['e_albedo_out']);
+
+    // Adding two nodes at the same viewport center with avoidOverlap cascades cleanly and highlights the latest node.
+    state = materialEditorReducer(state, {
+      type: 'ADD_NODE',
+      kind: 'math_add',
+      position: { x: 500, y: 300 },
+      avoidOverlap: true,
+    });
+    const firstAdded = state.nodes[state.nodes.length - 1];
+    expect(firstAdded.position).toEqual({ x: 500, y: 300 });
+    expect(firstAdded.selected).toBe(true);
+
+    state = materialEditorReducer(state, {
+      type: 'ADD_NODE',
+      kind: 'math_mul',
+      position: { x: 500, y: 300 },
+      avoidOverlap: true,
+    });
+    const secondAdded = state.nodes[state.nodes.length - 1];
+    expect(secondAdded.position).toEqual({ x: 536, y: 336 });
+    expect(secondAdded.selected).toBe(true);
+    expect(state.nodes.find((n) => n.id === firstAdded.id)?.selected).toBe(false);
+
+    // Drag-and-drop placement (`avoidOverlap: false`) places at exact cursor coordinates.
+    state = materialEditorReducer(state, {
+      type: 'ADD_NODE',
+      kind: 'param_scalar',
+      position: { x: 536.2, y: 336.4 },
+      avoidOverlap: false,
+    });
+    const dropped = state.nodes[state.nodes.length - 1];
+    expect(dropped.position).toEqual({ x: 536, y: 336 });
+  });
 });

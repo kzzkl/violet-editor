@@ -20,6 +20,9 @@ interface GpuMeshBuffers {
 
 interface MaterialPreviewCanvasProps {
   glslResult: GlslCompileResult;
+  canvasHeight?: number;
+  /** When true, stretches to fill its flex parent (used in standalone Preview tab). */
+  fillHeight?: boolean;
 }
 
 function createSphereMesh(latSegments = 36, lonSegments = 52): PreviewMeshData {
@@ -361,7 +364,11 @@ function compileProgram(
   return { program, error: null };
 }
 
-export const MaterialPreviewCanvas: React.FC<MaterialPreviewCanvasProps> = ({ glslResult }) => {
+export const MaterialPreviewCanvas: React.FC<MaterialPreviewCanvasProps> = ({
+  glslResult,
+  canvasHeight = 192,
+  fillHeight = false,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const glRef = useRef<WebGL2RenderingContext | null>(null);
   const programRef = useRef<WebGLProgram | null>(null);
@@ -604,7 +611,11 @@ export const MaterialPreviewCanvas: React.FC<MaterialPreviewCanvasProps> = ({ gl
   };
 
   return (
-    <div className="flex flex-col border-b border-zinc-800 bg-[#111117] shrink-0">
+    <div
+      className={`flex flex-col bg-[#111117] ${
+        fillHeight ? 'flex-1 min-h-0' : 'border-b border-zinc-800 shrink-0'
+      }`}
+    >
       <div className="flex items-center justify-between px-2 py-1 border-b border-zinc-800/80 bg-[#18181f]">
         <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
           WebGL2 PBR Preview
@@ -663,7 +674,10 @@ export const MaterialPreviewCanvas: React.FC<MaterialPreviewCanvasProps> = ({ gl
         </div>
       </div>
 
-      <div className="relative h-48 w-full bg-[#101016] overflow-hidden">
+      <div
+        className={`relative w-full bg-[#101016] overflow-hidden ${fillHeight ? 'flex-1 min-h-0' : ''}`}
+        style={fillHeight ? undefined : { height: canvasHeight }}
+      >
         {webglUnavailable ? (
           <div className="flex flex-col items-center justify-center h-full px-4 text-center text-[11px] text-zinc-400">
             <span className="font-medium text-zinc-300">WebGL2 Preview Unavailable</span>

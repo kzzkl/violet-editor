@@ -35,10 +35,10 @@ Legend: `Skeleton` = compiles/stubbed | `Mock` = works against mock data | `Part
 | Schema Registry | `native/bridge/schema_registry.cpp` | `Partial` | `serialize_component_schema` implemented; ECS/render-feature bindings pending (`P2-2`) |
 | Command History | `native/commands/command_history.cpp` | `Partial` | Undo/redo stack logic implemented; concrete scene/property commands & unit tests pending |
 | Frontend Workspace | `frontend/src/` | `Mock` | React 19 + Dockview workspace, 8 panels (incl. Material Editor Pro, RDG Visualizer, Canvas 2D Profiler), Zustand store, and `mock_client.ts` functional in `pnpm dev:mock` |
-| Material Graph Editor | `frontend/src/material/`, `frontend/src/panels/MaterialEditorPanel.tsx` | `Live` | `FE-1` + `FE-2` live: 28-node `@xyflow/react` graph, 4 PBR presets, `.vmat.json` I/O + autosave, `custom_hlsl` node, Violet `.hlsli`/C++ codegen, GLSL ES 3.00 WebGL2 PBR sphere/cube preview, Quick Add popup, graph Undo/Redo |
+| Material Graph Editor | `frontend/src/material/`, `frontend/src/panels/MaterialEditorPanel.tsx` | `Live` | `FE-1` + `FE-2` + UX polish live: 28-node `@xyflow/react` graph, nearest-Bezier edge picking & hover, right-click/`Space` categorized Quick Add, collapsible & resizable right-edge tabs (`Preview`/`Code`/`Layout`/`Split`) + persisted `SplitHandle`s, 4 PBR presets, `.vmat.json` I/O, `custom_hlsl`, GLSL ES 3.00 WebGL2 preview, graph Undo/Redo |
 | RDG Visualizer | `frontend/src/rdg/`, `frontend/src/panels/RdgGraphPanel.tsx` | `Live` | `FE-4` live: layered topological DAG layout, cycle resilience, upstream/downstream & resource dependency highlighting, Queue/Heatmap modes, Resource Lifetime & Aliasing Lanes view, offline `.rdg.json` import/export |
 | GPU Profiler | `frontend/src/profiler/`, `frontend/src/panels/ProfilerPanel.tsx` | `Live` | `FE-5` live: non-reactive 240-frame `ProfilerRingBuffer` + `profilerStream` (0 per-frame Zustand re-renders), HiDPI Canvas 2D timeline & zoom/pan flamegraph, Pin A/B + Worst Spike compare, Chrome Trace & Violet JSON import/export |
-| Automated Tests | `scripts/verify.ps1`, `frontend/src/**/__tests__/` | `Partial` | Governance + worktree-safe submodule check + frontend `lint`/`typecheck`/`test` (19 files / 92 Vitest specs)/`build` live; native `CTest` (`N0-1`) & Playwright (`FE-8`) pending |
+| Automated Tests | `scripts/verify.ps1`, `frontend/src/**/__tests__/` | `Partial` | Governance + worktree-safe submodule check + frontend `lint`/`typecheck`/`test` (21 files / 99 Vitest specs)/`build` live; native `CTest` (`N0-1`) & Playwright (`FE-8`) pending |
 
 ---
 
@@ -51,6 +51,11 @@ Legend: `Skeleton` = compiles/stubbed | `Mock` = works against mock data | `Part
 ---
 
 ## 4. Recent Session Log (Max 10 Entries)
+
+### 2026-12-31 — `FE-2-Polish` (Material Graph Nearest-Edge Picking, Resizable Splitters & Collapsible Right Tabs)
+- **Changed**: Added geometric nearest-Bezier edge hit-testing (`edgeHitTest.ts` + zero-re-render `.ve-edge-hovered` highlight + `SELECT_ONLY_EDGE`) fixing overlapping-wire selection; removed left node sidebar in favor of enhanced right-click/`Space` `NodeSearchPopup` with category filters and overlap-avoiding node spawn; added reusable `SplitHandle` (`components/controls/SplitHandle.tsx`) and persisted collapsible right-edge vertical tab rail (`Preview` / `Code` / `Layout` / `Split`) with full-height WebGL2 preview support (`splitLayout.ts`, `MaterialPreviewCanvas.tsx`); added 7 unit tests (`edgeHitTest.test.ts`, `splitLayout.test.ts`, `materialFlowState.test.ts`).
+- **Verified**: `scripts/verify.ps1 -Frontend` (`lint`, `typecheck`, 21 files / 99 Vitest specs, `vite build`, governance & submodule checks all `[PASS]`).
+- **Next**: Start next Track A batch (`FE-3` Command Palette + `FE-6` Inspector/Hierarchy + `FE-7` Struct Layout Inspector) or run `FE-Audit`.
 
 ### 2026-12-31 — `FE-2` + `FE-4` + `FE-5` (Parallel Multi-Agent Batch & Worktree Protocol)
 - **Changed**: Added Parallel Branch & Worktree Protocol (`AGENTS.md` §5, `scripts/worktree.ps1`, `37736a8`). Executed 3 isolated shared-worktree subagents in parallel with zero file overlap and sequentially integrated all 3 branches onto `main`:

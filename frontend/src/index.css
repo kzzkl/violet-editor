@@ -70,10 +70,10 @@ body,
   background: #4b4b5c;
 }
 
-/* Material Graph edge hover & selection feedback */
-.react-flow__edge:hover .react-flow__edge-path {
-  stroke-width: 3px;
-  filter: drop-shadow(0 0 3px rgba(167, 139, 250, 0.6));
+/* Material Graph edge hover & selection feedback (driven by geometric nearest-curve picking) */
+.react-flow__edge.ve-edge-hovered .react-flow__edge-path {
+  stroke-width: 3.5px !important;
+  filter: drop-shadow(0 0 4px rgba(167, 139, 250, 0.85));
 }
 
 .react-flow__edge.selected .react-flow__edge-path {

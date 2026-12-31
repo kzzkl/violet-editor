@@ -58,8 +58,14 @@ export type MaterialEditorAction =
   | { type: 'SET_MATERIAL_NAME'; name: string }
   | { type: 'NODES_CHANGE'; changes: NodeChange<MaterialFlowNodeType>[] }
   | { type: 'EDGES_CHANGE'; changes: EdgeChange[] }
+  | { type: 'SELECT_ONLY_EDGE'; edgeId: string }
   | { type: 'UPDATE_PARAMS'; nodeId: string; patch: Partial<MaterialNodeParams> }
-  | { type: 'ADD_NODE'; kind: MaterialNodeKind; position?: { x: number; y: number } }
+  | {
+      type: 'ADD_NODE';
+      kind: MaterialNodeKind;
+      position?: { x: number; y: number };
+      avoidOverlap?: boolean;
+    }
   | { type: 'DELETE_NODE'; nodeId: string }
   | { type: 'CONNECT'; connection: Connection }
   | { type: 'RECONNECT'; oldEdge: Edge; newConnection: Connection }
@@ -164,6 +170,7 @@ function restoreSnapshotPreservingMeasured(
 
   const restoredEdges = snapshot.edges.map((e) => ({
     ...cloneFlowEdge(e),
+    interactionWidth: 10,
     style: {
       ...(e.style ?? {}),
       stroke: getEdgeStroke(e.source, e.sourceHandle, restoredNodes),
@@ -220,7 +227,9 @@ function buildFlowEdge(
     selectable: true,
     focusable: true,
     reconnectable: true,
-    interactionWidth: 20,
+    // WHY: Keep SVG hit stroke tight (10px) so adjacent wires spaced 24px apart
+    // don't heavily overlap; exact nearest-curve picking in edgeHitTest handles fine selection.
+    interactionWidth: 10,
     style: {
       stroke: getEdgeStroke(source, sourceHandle, nodes),
       strokeWidth: 2,
@@ -334,6 +343,23 @@ function recompile(
   return compileMaterialGraph(flowToMaterialGraph(materialName, nodes, edges));
 }
 
+export function findNonOverlappingPosition(
+  preferred: { x: number; y: number },
+  existingNodes: readonly MaterialFlowNodeType[],
+): { x: number; y: number } {
+  let candidate = { x: Math.round(preferred.x), y: Math.round(preferred.y) };
+  for (let step = 0; step < 16; step += 1) {
+    const occupied = existingNodes.some(
+      (n) =>
+        Math.abs(n.position.x - candidate.x) < 30 &&
+        Math.abs(n.position.y - candidate.y) < 30,
+    );
+    if (!occupied) return candidate;
+    candidate = { x: candidate.x + 36, y: candidate.y + 36 };
+  }
+  return candidate;
+}
+
 export function materialEditorReducer(
   state: MaterialEditorState,
   action: MaterialEditorAction,
@@ -440,6 +466,33 @@ export function materialEditorReducer(
       };
     }
 
+    case 'SELECT_ONLY_EDGE': {
+      const targetExists = state.edges.some((e) => e.id === action.edgeId);
+      if (!targetExists) return state;
+
+      let nodesChanged = false;
+      const nextNodes = state.nodes.map((node) => {
+        if (!node.selected) return node;
+        nodesChanged = true;
+        return { ...node, selected: false };
+      });
+
+      let edgesChanged = false;
+      const nextEdges = state.edges.map((edge) => {
+        const shouldSelect = edge.id === action.edgeId;
+        if (Boolean(edge.selected) === shouldSelect) return edge;
+        edgesChanged = true;
+        return { ...edge, selected: shouldSelect };
+      });
+
+      if (!nodesChanged && !edgesChanged) return state;
+      return {
+        ...state,
+        nodes: nodesChanged ? nextNodes : state.nodes,
+        edges: edgesChanged ? nextEdges : state.edges,
+      };
+    }
+
     case 'UPDATE_PARAMS': {
       let changed = false;
       const nextNodes = state.nodes.map((node) => {
@@ -495,21 +548,25 @@ export function materialEditorReducer(
       }
 
       const offset = ((seq - 1) % 8) * 28;
-      const position = action.position
-        ? { x: Math.round(action.position.x), y: Math.round(action.position.y) }
-        : { x: 180 + offset, y: 120 + offset };
+      const basePos = action.position ?? { x: 180 + offset, y: 120 + offset };
+      const position = action.avoidOverlap
+        ? findNonOverlappingPosition(basePos, state.nodes)
+        : { x: Math.round(basePos.x), y: Math.round(basePos.y) };
 
       const created = createMaterialNode(action.kind, id, position);
       const flowNode: MaterialFlowNodeType = {
         id: created.id,
         type: 'materialNode',
         position: created.position,
+        selected: true,
         data: {
           kind: created.kind,
           params: created.params,
         },
       };
-      const nextNodes = [...state.nodes, flowNode];
+      // Deselect existing nodes so the newly spawned node is immediately visible/highlighted.
+      const prevNodes = state.nodes.map((n) => (n.selected ? { ...n, selected: false } : n));
+      const nextNodes = [...prevNodes, flowNode];
       return {
         ...state,
         nodes: nextNodes,

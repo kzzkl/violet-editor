@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Search } from 'lucide-react';
 import { CATEGORY_META } from '@/material/nodeRegistry';
-import type { MaterialNodeKind } from '@/material/types';
+import type { MaterialNodeKind, NodeCategory } from '@/material/types';
 import { filterNodeDefinitions } from './nodeSearch';
 
 export interface NodeSearchPopupProps {
@@ -11,21 +11,34 @@ export interface NodeSearchPopupProps {
   onClose: () => void;
 }
 
+const FILTER_TABS: Array<{ id: NodeCategory | 'all'; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'parameter', label: 'Params' },
+  { id: 'input', label: 'Scene' },
+  { id: 'math', label: 'Math' },
+  { id: 'utility', label: 'Utility' },
+];
+
 export const NodeSearchPopup: React.FC<NodeSearchPopupProps> = ({
   anchor,
   onSelect,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<NodeCategory | 'all'>('all');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const matches = useMemo(() => filterNodeDefinitions(query), [query]);
+  const matches = useMemo(() => {
+    const base = filterNodeDefinitions(query);
+    if (categoryFilter === 'all' || query.trim().length > 0) return base;
+    return base.filter((def) => def.category === categoryFilter);
+  }, [query, categoryFilter]);
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [query]);
+  }, [query, categoryFilter]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -73,7 +86,7 @@ export const NodeSearchPopup: React.FC<NodeSearchPopupProps> = ({
     <div
       ref={containerRef}
       style={{ left: Math.max(8, anchor.x), top: Math.max(8, anchor.y) }}
-      className="absolute z-40 w-64 rounded-md bg-[#181820] border border-violet-500/50 shadow-2xl overflow-hidden"
+      className="absolute z-40 w-72 rounded-md bg-[#181820] border border-violet-500/50 shadow-2xl overflow-hidden"
       onKeyDown={handleKeyDown}
       onContextMenu={(e) => e.preventDefault()}
     >
@@ -90,7 +103,27 @@ export const NodeSearchPopup: React.FC<NodeSearchPopupProps> = ({
         />
       </div>
 
-      <div className="max-h-60 overflow-y-auto py-1">
+      {/* Category quick filters when browsing without a search query */}
+      {query.trim().length === 0 && (
+        <div className="flex items-center gap-1 px-2 py-1 border-b border-zinc-800/80 bg-[#15151c]">
+          {FILTER_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setCategoryFilter(tab.id)}
+              className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                categoryFilter === tab.id
+                  ? 'bg-violet-600/30 text-violet-200 border border-violet-500/40'
+                  : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="max-h-64 overflow-y-auto py-1">
         {matches.length === 0 ? (
           <div className="px-3 py-4 text-center text-[11px] text-zinc-500">
             No matching nodes
@@ -103,6 +136,7 @@ export const NodeSearchPopup: React.FC<NodeSearchPopupProps> = ({
               <button
                 key={def.kind}
                 type="button"
+                title={def.description}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => onSelect(def.kind)}
                 className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left cursor-pointer ${
