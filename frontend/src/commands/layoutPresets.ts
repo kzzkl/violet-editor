@@ -7,6 +7,7 @@ export type WorkspacePanelId =
   | 'viewport-main'
   | 'material-editor'
   | 'rdg-graph'
+  | 'struct-layout'
   | 'hierarchy'
   | 'inspector'
   | 'renderer'
@@ -78,6 +79,16 @@ export const WORKSPACE_PANELS: readonly WorkspacePanelDescriptor[] = [
     category: 'Shader & Render',
     preferredAnchorPanelIds: ['viewport-main', 'material-editor'],
     preferredDirection: 'within',
+  },
+  {
+    id: 'struct-layout',
+    component: 'structLayout',
+    title: 'Struct Layout',
+    description: 'HLSL / C++ constant buffer byte-offset, padding & ABI mismatch inspector',
+    category: 'Shader & Render',
+    preferredAnchorPanelIds: ['inspector', 'material-editor', 'viewport-main'],
+    preferredDirection: 'within',
+    initialWidth: 380,
   },
   {
     id: 'renderer',
@@ -239,6 +250,13 @@ function buildMaterialAuthoringLayout(api: DockviewApi): void {
   });
 
   api.addPanel({
+    id: 'struct-layout',
+    component: 'structLayout',
+    title: 'Struct Layout',
+    position: { referencePanel: inspector, direction: 'within' },
+  });
+
+  api.addPanel({
     id: 'history',
     component: 'history',
     title: 'History',
@@ -333,8 +351,8 @@ export const WORKSPACE_LAYOUT_PRESETS: readonly WorkspaceLayoutPreset[] = [
     id: 'material',
     name: 'Material Authoring',
     shortLabel: 'Material Authoring',
-    description: 'Expanded Material Graph Editor paired with live Viewport, Inspector & History',
-    panelIds: ['material-editor', 'viewport-main', 'inspector', 'history', 'console'],
+    description: 'Expanded Material Graph Editor paired with Viewport, Inspector, Struct Layout & History',
+    panelIds: ['material-editor', 'viewport-main', 'inspector', 'struct-layout', 'history', 'console'],
     activePanelId: 'material-editor',
     apply: buildMaterialAuthoringLayout,
   },

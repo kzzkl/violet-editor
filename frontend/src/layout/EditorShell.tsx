@@ -51,6 +51,7 @@ import { ProfilerPanel } from '@/panels/ProfilerPanel';
 import { ProfilerFooterBadge } from '@/panels/profiler/ProfilerHudBadge';
 import { RdgGraphPanel } from '@/panels/RdgGraphPanel';
 import { RendererPanel } from '@/panels/RendererPanel';
+import { StructLayoutPanel } from '@/panels/StructLayoutPanel';
 import { ViewportPanel } from '@/panels/ViewportPanel';
 import type { RendererKind, ViewportDebugMode } from '@/protocol/types';
 import { useEditorStore } from '@/stores/editorStore';
@@ -65,6 +66,7 @@ const PANEL_COMPONENTS: Record<string, React.FC<IDockviewPanelProps>> = {
   renderer: () => <RendererPanel />,
   profiler: () => <ProfilerPanel />,
   rdg: () => <RdgGraphPanel />,
+  structLayout: () => <StructLayoutPanel />,
   console: () => <ConsolePanel />,
   history: () => <HistoryPanel />,
 };

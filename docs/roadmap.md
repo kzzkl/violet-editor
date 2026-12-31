@@ -47,7 +47,7 @@ All slices in Track A run cleanly in `frontend/` (`pnpm dev:mock` + Vitest) and 
     - Add node search popup (right-click / `Space`) and graph-level Undo/Redo.
   - **Done Criteria**: All 4 presets compile to valid Violet `.hlsli` and render in WebGL2 preview; `.vmat.json` round-trip serialization is covered by unit tests.
 
-- [ ] **FE-3**: Command Palette, Global Shortcuts, Workspace Layout Presets & Local Undo/Redo History
+- [x] **FE-3**: Command Palette, Global Shortcuts, Workspace Layout Presets & Local Undo/Redo History
   - **Engine Dependency**: None.
   - **Scope**:
     - VS Code-style `CommandPalette` (`Ctrl+K` / `Ctrl+Shift+P`) to open/focus panels, toggle debug modes, switch layout presets, export HLSL, or run editor commands.
@@ -72,7 +72,7 @@ All slices in Track A run cleanly in `frontend/` (`pnpm dev:mock` + Vitest) and 
     - Import/Export Chrome Trace (`trace_event`) / Violet Profiler JSON for offline frame analysis.
   - **Done Criteria**: Ring buffer & frame comparison logic covered by Vitest; verified zero per-frame React state churn in profiler streaming.
 
-- [ ] **FE-6**: Scene Hierarchy & Schema Inspector Polish + RPC Contract Drift Checker
+- [x] **FE-6**: Scene Hierarchy & Schema Inspector Polish + RPC Contract Drift Checker
   - **Engine Dependency**: None.
   - **Scope**:
     - Upgrade `HierarchyPanel`: fuzzy search, component tag filter, expand/collapse all, context menu (create/duplicate/delete entity in Mock mode), and JSON scene snapshot export.
@@ -80,7 +80,7 @@ All slices in Track A run cleanly in `frontend/` (`pnpm dev:mock` + Vitest) and 
     - Add a Node/TypeScript **RPC Contract Drift Check** script wired into `scripts/verify.ps1` verifying all RPC methods in `docs/rpc_protocol.md`, `types.ts`, and `mock_client.ts` stay synchronized.
   - **Done Criteria**: Drift check passes inside `scripts/verify.ps1 -Frontend`; new property controls and mock CRUD covered by Vitest.
 
-- [ ] **FE-7**: Shader Constant Buffer / Material Struct Layout Inspector (`HLSL` ↔ `C++`)
+- [x] **FE-7**: Shader Constant Buffer / Material Struct Layout Inspector (`HLSL` ↔ `C++`)
   - **Engine Dependency**: None.
   - **Scope**:
     - Add a `StructLayoutPanel` (and link it directly from `MaterialEditorPanel` constant fields) that visualizes `ByteAddressBuffer.Load<T>` / HLSL `cbuffer` / C++ `alignas` byte offsets for Violet Engine material constants (`pbr_material_constant`, etc.).

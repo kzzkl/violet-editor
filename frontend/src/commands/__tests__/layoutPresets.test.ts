@@ -109,6 +109,7 @@ describe('layoutPresets metadata & Dockview orchestration', () => {
       'viewport-main',
       'material-editor',
       'rdg-graph',
+      'struct-layout',
       'hierarchy',
       'inspector',
       'renderer',

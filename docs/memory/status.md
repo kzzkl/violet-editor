@@ -3,7 +3,7 @@
 > **Purpose**: Single live handoff snapshot for every AI session. Read this first at session start and update it before session closeout. Keep the session log capped at the 10 most recent entries.
 
 - **Last Updated**: 2026-12-31
-- **Current Phase**: Phase 0 Complete → Active Track: **Track A** (`FE-1`, `FE-2`, `FE-4`, `FE-5` complete)
+- **Current Phase**: Phase 0 Complete → Active Track: **Track A** (`FE-1`–`FE-7` complete; `FE-8` & `FE-Audit` remaining)
 - **Engine Submodule Commit**: `external/violet-engine @ d9e61f415d4c66f1a634c0873a7ed0b86da40e22`
 - **Active Branch**: `main`
 
@@ -12,11 +12,10 @@
 ## 1. Current Focus & Next Recommended Slice
 
 - **Development Strategy**: Editor UI & standalone authoring tools advance independently on **Track A** (`docs/roadmap.md`) while engine API modifications are tracked asynchronously in `docs/memory/engine_requests.md` (`ENG-001`–`ENG-007`) for the maintainer to implement in `violet-engine`.
-- **Next Recommended Slices** (next clean parallelizable Track A batch):
-  1. `FE-3` — Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), workspace layout presets, and local undo/redo history panel.
-  2. `FE-6` — Scene Hierarchy & Schema Inspector polish + RPC contract drift checker.
-  3. `FE-7` — Shader Constant Buffer / Material Struct Layout Inspector (`HLSL` ↔ `C++` 16-byte/std430 alignment visualizer).
-  4. `FE-Audit` — End-of-milestone architecture & entropy audit (`.agents/skills/phase-audit/SKILL.md`), followed by `FE-8` (Playwright E2E smoke suite).
+- **Next Recommended Slices**:
+  1. `FE-Audit` — End-of-milestone architecture & entropy audit across `FE-1`–`FE-7` (`.agents/skills/phase-audit/SKILL.md`: file bloat check, dead code, RPC & doc freshness).
+  2. `FE-8` — Playwright Frontend E2E Smoke & Visual Regression Gate (`pnpm dev:mock` automated browser verification).
+  3. Optional follow-up: wire `MaterialEditorPanel` constant fields to `publishStructLayoutInspect` (`frontend/src/structLayout/externalLink.ts`) once active Material Editor work lands.
 - **Active Blockers**: None for Track A. Track B (`P1-1`+) awaits `ENG-001`–`ENG-004` in `docs/memory/engine_requests.md`.
 
 ---
@@ -34,11 +33,14 @@ Legend: `Skeleton` = compiles/stubbed | `Mock` = works against mock data | `Part
 | RPC Server | `native/bridge/rpc_server.cpp` | `Partial` | Thread-safe queue + main-thread JSON-RPC 2.0 dispatch implemented; `IXWebSocket` transport pending (`P2-1`) |
 | Schema Registry | `native/bridge/schema_registry.cpp` | `Partial` | `serialize_component_schema` implemented; ECS/render-feature bindings pending (`P2-2`) |
 | Command History | `native/commands/command_history.cpp` | `Partial` | Undo/redo stack logic implemented; concrete scene/property commands & unit tests pending |
-| Frontend Workspace | `frontend/src/` | `Mock` | React 19 + Dockview workspace, 8 panels (incl. Material Editor Pro, RDG Visualizer, Canvas 2D Profiler), Zustand store, and `mock_client.ts` functional in `pnpm dev:mock` |
+| Frontend Workspace | `frontend/src/` | `Mock` | React 19 + Dockview workspace, 10 panels (incl. Command Palette `Ctrl+K`, 3 Layout Presets, Window menu, History, Struct Layout, Material Editor Pro, RDG Visualizer, Canvas 2D Profiler, upgraded Hierarchy/Inspector), Zustand store, and `mock_client.ts` |
+| Command Palette & History | `frontend/src/commands/`, `frontend/src/layout/CommandPalette.tsx`, `frontend/src/panels/HistoryPanel.tsx` | `Live` | `FE-3` live: `Ctrl+K` / `Ctrl+Shift+P` fuzzy command palette, editable-target-safe global shortcuts, 3 Dockview layout presets, Window panel menu, bounded Undo/Redo `useHistoryStore` wired to entity/renderer/layout actions |
+| Hierarchy & Inspector | `frontend/src/hierarchy/`, `frontend/src/components/controls/`, `frontend/src/panels/{Hierarchy,Inspector}Panel.tsx` | `Live` | `FE-6` live: fuzzy search, component tag filters, Expand/Collapse All, mock scene CRUD + `.scene.json` export, `Ctrl+Click` multi-select diff & batch edit, `texture`/`bitmask`/`curve` controls + reset-to-default, automated `scripts/check_rpc_contract.mjs` gate |
+| Struct Layout Inspector | `frontend/src/structLayout/`, `frontend/src/panels/StructLayoutPanel.tsx` | `Live` | `FE-7` live: `hlsl_byte_address` / `hlsl_cbuffer` / `cpp_msvc` alignment engines, 16-byte memory row visualizer, ABI mismatch detector, Auto-Pack optimizer, bidirectional HLSL/C++ parser & `static_assert` codegen, decoupled `externalLink` pub/sub bridge |
 | Material Graph Editor | `frontend/src/material/`, `frontend/src/panels/MaterialEditorPanel.tsx` | `Live` | `FE-1` + `FE-2` + UX polish live: 28-node `@xyflow/react` graph, nearest-Bezier edge picking & hover, right-click/`Space` categorized Quick Add, collapsible & resizable right-edge tabs (`Preview`/`Code`/`Layout`/`Split`) + persisted `SplitHandle`s, 4 PBR presets, `.vmat.json` I/O, `custom_hlsl`, GLSL ES 3.00 WebGL2 preview, graph Undo/Redo |
 | RDG Visualizer | `frontend/src/rdg/`, `frontend/src/panels/RdgGraphPanel.tsx` | `Live` | `FE-4` live: layered topological DAG layout, cycle resilience, upstream/downstream & resource dependency highlighting, Queue/Heatmap modes, Resource Lifetime & Aliasing Lanes view, offline `.rdg.json` import/export |
 | GPU Profiler | `frontend/src/profiler/`, `frontend/src/panels/ProfilerPanel.tsx` | `Live` | `FE-5` live: non-reactive 240-frame `ProfilerRingBuffer` + `profilerStream` (0 per-frame Zustand re-renders), HiDPI Canvas 2D timeline & zoom/pan flamegraph, Pin A/B + Worst Spike compare, Chrome Trace & Violet JSON import/export |
-| Automated Tests | `scripts/verify.ps1`, `frontend/src/**/__tests__/` | `Partial` | Governance + worktree-safe submodule check + frontend `lint`/`typecheck`/`test` (21 files / 99 Vitest specs)/`build` live; native `CTest` (`N0-1`) & Playwright (`FE-8`) pending |
+| Automated Tests | `scripts/verify.ps1`, `scripts/check_rpc_contract.mjs`, `frontend/src/**/__tests__/` | `Partial` | Governance + worktree-safe submodule check + RPC contract drift check + frontend `lint`/`typecheck`/`test` (35 files / 167 Vitest specs)/`build` live; native `CTest` (`N0-1`) & Playwright (`FE-8`) pending |
 
 ---
 
@@ -46,11 +48,20 @@ Legend: `Skeleton` = compiles/stubbed | `Mock` = works against mock data | `Part
 
 - [ ] Track `ENG-001`–`ENG-007` status in `docs/memory/engine_requests.md` as maintainer updates `violet-engine`.
 - [x] ~~**Known Hygiene Debt (`FE-5`)**~~ — Resolved in `b1df768`: `profiler.frame` now flows into non-reactive `profilerStream` / `ProfilerRingBuffer` with zero per-frame Zustand/React churn (`P-005`, `INV-007`).
-- [ ] Decide single-source-of-truth mechanism for JSON-RPC contract (drift check in `FE-6` vs. JSON Schema codegen) before Phase 2 expands RPC methods.
+- [x] ~~Decide single-source-of-truth mechanism for JSON-RPC contract~~ — Implemented zero-dependency `scripts/check_rpc_contract.mjs` (`FE-6`) wired into `scripts/verify.ps1 -Frontend` verifying 23 RPC methods & 10 `PropertyKind`s across `docs/rpc_protocol.md`, `types.ts`, `mock_client.ts`, and `editorStore.ts`.
 
 ---
 
 ## 4. Recent Session Log (Max 10 Entries)
+
+### 2026-12-31 — `FE-3` + `FE-6` + `FE-7` (Parallel Multi-Agent Batch 2 — Zero Material Editor Overlap)
+- **Changed**: Executed 3 isolated shared-worktree subagents in parallel without touching any Material Editor files (while a concurrent agent edited `frontend/src/material/**` on the main tree), integrated cleanly into an isolated integration worktree with cross-slice wiring:
+  - `FE-3` (+25 tests): Command Palette (`Ctrl+K` / `Ctrl+Shift+P`), editable-target-safe shortcut matcher, 3 Dockview layout presets, Window panel menu, and Undo/Redo `useHistoryStore` + `HistoryPanel`.
+  - `FE-6` (+20 tests): Upgraded `HierarchyPanel` (fuzzy search, component tag filters, Expand/Collapse All, mock CRUD, `.scene.json` export, `Ctrl+Click` multi-select), `InspectorPanel` (multi-entity diff & batch edit, modified/reset-to-default), `TextureSlotInput`/`BitmaskInput`/`CurveEditor` controls, updated `docs/rpc_protocol.md` (fixed pre-existing `renderer.setVisibilityRendering` drift), and added `scripts/check_rpc_contract.mjs`.
+  - `FE-7` (+23 tests): Standalone `StructLayoutPanel` (`hlsl_byte_address` / `hlsl_cbuffer` / `cpp_msvc` layout engines, 16-byte row visualizer, mismatch detector, Auto-Pack, bidirectional HLSL/C++ parser & `static_assert` codegen, `externalLink` pub/sub bridge).
+  - Integration wiring: registered `StructLayoutPanel` in `EditorShell.tsx` / `layoutPresets.ts` / Command Palette, hooked `editorStore.ts` entity/renderer mutations into `useHistoryStore`, wired `scripts/check_rpc_contract.mjs` into `scripts/verify.ps1`, and documented `P-010`.
+- **Verified**: `scripts/verify.ps1 -Frontend` (`check_rpc_contract.mjs`, `lint`, `typecheck`, 35 files / 167 Vitest specs, `vite build`, governance & submodule checks all `[PASS]`).
+- **Next**: Run `FE-Audit` (end-of-milestone architecture & entropy audit) and implement `FE-8` (Playwright E2E smoke suite).
 
 ### 2026-12-31 — `FE-2-Polish` (Material Graph Nearest-Edge Picking, Resizable Splitters & Collapsible Right Tabs)
 - **Changed**: Added geometric nearest-Bezier edge hit-testing (`edgeHitTest.ts` + zero-re-render `.ve-edge-hovered` highlight + `SELECT_ONLY_EDGE`) fixing overlapping-wire selection; removed left node sidebar in favor of enhanced right-click/`Space` `NodeSearchPopup` with category filters and overlap-avoiding node spawn; added reusable `SplitHandle` (`components/controls/SplitHandle.tsx`) and persisted collapsible right-edge vertical tab rail (`Preview` / `Code` / `Layout` / `Split`) with full-height WebGL2 preview support (`splitLayout.ts`, `MaterialPreviewCanvas.tsx`); added 7 unit tests (`edgeHitTest.test.ts`, `splitLayout.test.ts`, `materialFlowState.test.ts`).

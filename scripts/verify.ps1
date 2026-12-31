@@ -122,6 +122,13 @@ if ($Frontend) {
 
     Push-Location $FrontendDir
     try {
+        $RpcCheckScript = Join-Path $RepoRoot "scripts/check_rpc_contract.mjs"
+        if (Test-Path $RpcCheckScript) {
+            Write-Host "Running: node scripts/check_rpc_contract.mjs"
+            & node $RpcCheckScript
+            if ($LASTEXITCODE -ne 0) { Add-Failure "RPC contract drift check failed." } else { Write-Pass "RPC contract drift check passed." }
+        }
+
         if ($ScriptNames -contains "lint") {
             Write-Host "Running: pnpm lint"
             & pnpm lint

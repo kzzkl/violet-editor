@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useHistoryStore } from '@/commands/historyStore';
 import { flattenSceneIds } from '@/hierarchy/treeUtils';
 import { profilerStream } from '@/profiler/profilerStream';
 import { WebSocketTransport } from '@/protocol/client';
@@ -237,10 +238,19 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
   },
 
   setEntityPropertyById: async (entityId, component, key, value) => {
+    const prevComponents =
+      get().inspectedComponentsById[entityId] ??
+      (get().selectedEntityId === entityId ? get().inspectedComponents : undefined);
+    const prevProp = prevComponents
+      ?.find((c) => c.component === component)
+      ?.properties.find((p) => p.key === key);
+    const prevValue = prevProp ? structuredClone(prevProp.value) : undefined;
+    const nextValue = structuredClone(value);
+
     set((state) => {
       const existing = state.inspectedComponentsById[entityId];
       const patched = existing
-        ? patchComponentProperty(existing, component, key, value)
+        ? patchComponentProperty(existing, component, key, nextValue)
         : undefined;
       const nextById = patched
         ? { ...state.inspectedComponentsById, [entityId]: patched }
@@ -248,7 +258,7 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
 
       const nextPrimary =
         state.selectedEntityId === entityId
-          ? patchComponentProperty(state.inspectedComponents, component, key, value)
+          ? patchComponentProperty(state.inspectedComponents, component, key, nextValue)
           : state.inspectedComponents;
 
       return {
@@ -256,25 +266,58 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
         inspectedComponents: nextPrimary,
       };
     });
-    await editorTransport.request('entity.setProperty', { entityId, component, key, value });
+    await editorTransport.request('entity.setProperty', {
+      entityId,
+      component,
+      key,
+      value: nextValue,
+    });
+
+    if (get().mode === 'mock' && prevValue !== undefined) {
+      useHistoryStore.getState().recordCommand({
+        label: `Set #${entityId} ${component}.${key}`,
+        category: 'Entity',
+        detail: `${JSON.stringify(prevValue)} → ${JSON.stringify(nextValue)}`,
+        execute: async () => {
+          await get().setEntityPropertyById(entityId, component, key, structuredClone(nextValue));
+        },
+        undo: async () => {
+          await get().setEntityPropertyById(entityId, component, key, structuredClone(prevValue));
+        },
+      });
+    }
   },
 
   setMultiEntityProperty: async (component, key, value) => {
-    const targetIds = get().selectedEntityIds;
+    const targetIds = [...get().selectedEntityIds];
     if (targetIds.length === 0) {
       return;
     }
+
+    const prevEntries: Array<{ entityId: number; prevValue: PropertyValue }> = [];
+    for (const id of targetIds) {
+      const comps =
+        get().inspectedComponentsById[id] ??
+        (get().selectedEntityId === id ? get().inspectedComponents : undefined);
+      const prop = comps
+        ?.find((c) => c.component === component)
+        ?.properties.find((p) => p.key === key);
+      if (prop) {
+        prevEntries.push({ entityId: id, prevValue: structuredClone(prop.value) });
+      }
+    }
+    const nextValue = structuredClone(value);
 
     set((state) => {
       const nextById = { ...state.inspectedComponentsById };
       for (const id of targetIds) {
         if (nextById[id]) {
-          nextById[id] = patchComponentProperty(nextById[id], component, key, value);
+          nextById[id] = patchComponentProperty(nextById[id], component, key, nextValue);
         }
       }
       const nextPrimary =
         state.selectedEntityId !== null && targetIds.includes(state.selectedEntityId)
-          ? patchComponentProperty(state.inspectedComponents, component, key, value)
+          ? patchComponentProperty(state.inspectedComponents, component, key, nextValue)
           : state.inspectedComponents;
       return {
         inspectedComponentsById: nextById,
@@ -284,9 +327,36 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
 
     await Promise.all(
       targetIds.map((entityId) =>
-        editorTransport.request('entity.setProperty', { entityId, component, key, value }),
+        editorTransport.request('entity.setProperty', {
+          entityId,
+          component,
+          key,
+          value: nextValue,
+        }),
       ),
     );
+
+    if (get().mode === 'mock' && prevEntries.length > 0) {
+      useHistoryStore.getState().recordCommand({
+        label: `Batch set ${component}.${key} (${prevEntries.length} entities)`,
+        category: 'Entity',
+        detail: `→ ${JSON.stringify(nextValue)}`,
+        execute: async () => {
+          await Promise.all(
+            prevEntries.map(({ entityId }) =>
+              get().setEntityPropertyById(entityId, component, key, structuredClone(nextValue)),
+            ),
+          );
+        },
+        undo: async () => {
+          await Promise.all(
+            prevEntries.map(({ entityId, prevValue }) =>
+              get().setEntityPropertyById(entityId, component, key, structuredClone(prevValue)),
+            ),
+          );
+        },
+      });
+    }
   },
 
   createEntity: async (options = {}) => {
@@ -345,6 +415,7 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
   },
 
   toggleEntityVisibility: (entityId) => {
+    const wasHidden = get().hiddenEntityIds.includes(entityId);
     set((state) => {
       const exists = state.hiddenEntityIds.includes(entityId);
       const nextHidden = exists
@@ -352,6 +423,15 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
         : [...state.hiddenEntityIds, entityId];
       return { hiddenEntityIds: nextHidden };
     });
+
+    if (get().mode === 'mock') {
+      useHistoryStore.getState().recordCommand({
+        label: `${wasHidden ? 'Show' : 'Hide'} Entity #${entityId}`,
+        category: 'Scene',
+        execute: () => get().toggleEntityVisibility(entityId),
+        undo: () => get().toggleEntityVisibility(entityId),
+      });
+    }
   },
 
   inspectAllSceneEntities: async () => {
@@ -386,22 +466,48 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
   },
 
   setVisibilityRendering: async (enabled) => {
+    const prevEnabled = get().rendererState?.visibilityRendering;
     const rendererState = await editorTransport.request<RendererState>(
       'renderer.setVisibilityRendering',
       { enabled },
     );
     set({ rendererState });
+
+    if (get().mode === 'mock' && prevEnabled !== undefined && prevEnabled !== enabled) {
+      useHistoryStore.getState().recordCommand({
+        label: `Visibility Rendering: ${enabled ? 'On' : 'Off'}`,
+        category: 'Renderer',
+        execute: async () => get().setVisibilityRendering(enabled),
+        undo: async () => get().setVisibilityRendering(prevEnabled),
+      });
+    }
   },
 
   setFeatureEnabled: async (featureId, enabled) => {
+    const prevFeature = get().rendererState?.features.find((f) => f.id === featureId);
+    const prevEnabled = prevFeature?.enabled;
     const rendererState = await editorTransport.request<RendererState>(
       'renderer.setFeatureEnabled',
       { featureId, enabled },
     );
     set({ rendererState });
+
+    if (get().mode === 'mock' && prevEnabled !== undefined && prevEnabled !== enabled) {
+      useHistoryStore.getState().recordCommand({
+        label: `${enabled ? 'Enable' : 'Disable'} ${prevFeature?.label ?? featureId}`,
+        category: 'Renderer',
+        execute: async () => get().setFeatureEnabled(featureId, enabled),
+        undo: async () => get().setFeatureEnabled(featureId, prevEnabled),
+      });
+    }
   },
 
   setFeatureParam: async (featureId, key, value) => {
+    const prevFeature = get().rendererState?.features.find((f) => f.id === featureId);
+    const prevProp = prevFeature?.properties.find((p) => p.key === key);
+    const prevValue = prevProp ? structuredClone(prevProp.value) : undefined;
+    const nextValue = structuredClone(value);
+
     set((state) => {
       if (!state.rendererState) {
         return state;
@@ -415,14 +521,28 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
               : {
                   ...feat,
                   properties: feat.properties.map((p) =>
-                    p.key === key ? { ...p, value: structuredClone(value) } : p,
+                    p.key === key ? { ...p, value: structuredClone(nextValue) } : p,
                   ),
                 },
           ),
         },
       };
     });
-    await editorTransport.request('renderer.setFeatureParam', { featureId, key, value });
+    await editorTransport.request('renderer.setFeatureParam', {
+      featureId,
+      key,
+      value: nextValue,
+    });
+
+    if (get().mode === 'mock' && prevValue !== undefined) {
+      useHistoryStore.getState().recordCommand({
+        label: `Set ${featureId}.${key}`,
+        category: 'Renderer',
+        detail: `${JSON.stringify(prevValue)} → ${JSON.stringify(nextValue)}`,
+        execute: async () => get().setFeatureParam(featureId, key, structuredClone(nextValue)),
+        undo: async () => get().setFeatureParam(featureId, key, structuredClone(prevValue)),
+      });
+    }
   },
 
   refreshRdgGraph: async () => {
