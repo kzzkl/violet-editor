@@ -1,16 +1,20 @@
 import { create } from 'zustand';
+import { flattenSceneIds } from '@/hierarchy/treeUtils';
 import { profilerStream } from '@/profiler/profilerStream';
 import { WebSocketTransport } from '@/protocol/client';
 import { MockTransport } from '@/protocol/mock_client';
 import type {
   ComponentSchema,
   EditorTransport,
+  EntityTemplateKind,
   LogEntry,
   ProfilerFrame,
   PropertyValue,
   RdgGraphSnapshot,
   RendererKind,
   RendererState,
+  SceneDeleteResult,
+  SceneMutationResult,
   SceneNode,
   ViewportDebugMode,
   ViewportRect,
@@ -26,12 +30,39 @@ export const editorTransport: EditorTransport = useMock
   ? new MockTransport()
   : new WebSocketTransport(wsUrl);
 
+function patchComponentProperty(
+  components: ComponentSchema[],
+  component: string,
+  key: string,
+  value: PropertyValue,
+): ComponentSchema[] {
+  return components.map((comp) =>
+    comp.component !== component
+      ? comp
+      : {
+          ...comp,
+          properties: comp.properties.map((p) =>
+            p.key === key ? { ...p, value: structuredClone(value) } : p,
+          ),
+        },
+  );
+}
+
+export interface CreateEntityOptions {
+  parentId?: number | null;
+  name?: string;
+  template?: EntityTemplateKind;
+}
+
 interface EditorStoreState {
   mode: 'live' | 'mock';
   connected: boolean;
   scene: SceneNode[];
   selectedEntityId: number | null;
+  selectedEntityIds: number[];
   inspectedComponents: ComponentSchema[];
+  inspectedComponentsById: Record<number, ComponentSchema[]>;
+  hiddenEntityIds: number[];
   rendererState: RendererState | null;
   rdgGraph: RdgGraphSnapshot | null;
   profilerPaused: boolean;
@@ -40,8 +71,21 @@ interface EditorStoreState {
   viewportRects: Record<string, ViewportRect>;
 
   initialize: () => Promise<void>;
-  selectEntity: (entityId: number) => Promise<void>;
+  selectEntity: (entityId: number, options?: { multi?: boolean }) => Promise<void>;
+  setSelectedEntities: (entityIds: number[]) => Promise<void>;
   setEntityProperty: (component: string, key: string, value: PropertyValue) => Promise<void>;
+  setEntityPropertyById: (
+    entityId: number,
+    component: string,
+    key: string,
+    value: PropertyValue,
+  ) => Promise<void>;
+  setMultiEntityProperty: (component: string, key: string, value: PropertyValue) => Promise<void>;
+  createEntity: (options?: CreateEntityOptions) => Promise<SceneNode>;
+  duplicateEntity: (entityId: number) => Promise<SceneNode>;
+  deleteEntity: (entityId: number) => Promise<number[]>;
+  toggleEntityVisibility: (entityId: number) => void;
+  inspectAllSceneEntities: () => Promise<Record<number, ComponentSchema[]>>;
   setActiveRenderer: (renderer: RendererKind) => Promise<void>;
   setVisibilityRendering: (enabled: boolean) => Promise<void>;
   setFeatureEnabled: (featureId: string, enabled: boolean) => Promise<void>;
@@ -63,7 +107,10 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
   connected: false,
   scene: [],
   selectedEntityId: null,
+  selectedEntityIds: [],
   inspectedComponents: [],
+  inspectedComponentsById: {},
+  hiddenEntityIds: [],
   rendererState: null,
   rdgGraph: null,
   profilerPaused: false,
@@ -86,6 +133,10 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
     // Canvas 2D views render via rAF with zero per-frame React re-renders.
     editorTransport.onNotification('profiler.frame', (raw) => {
       profilerStream.pushFrame(raw as ProfilerFrame);
+    });
+
+    editorTransport.onNotification('scene.changed', (raw) => {
+      set({ scene: raw as SceneNode[] });
     });
 
     editorTransport.onNotification('log.batch', (raw) => {
@@ -120,13 +171,61 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
     }
   },
 
-  selectEntity: async (entityId) => {
-    set({ selectedEntityId: entityId });
-    await editorTransport.request('entity.select', { entityId });
-    const components = await editorTransport.request<ComponentSchema[]>('entity.inspect', {
-      entityId,
+  selectEntity: async (entityId, options) => {
+    const multi = Boolean(options?.multi);
+    if (!multi) {
+      await get().setSelectedEntities([entityId]);
+      return;
+    }
+
+    const current = get().selectedEntityIds;
+    const exists = current.includes(entityId);
+    const nextIds = exists
+      ? current.filter((id) => id !== entityId)
+      : [...current, entityId];
+    await get().setSelectedEntities(nextIds);
+  },
+
+  setSelectedEntities: async (entityIds) => {
+    const uniqueIds = Array.from(new Set(entityIds));
+    const primaryId = uniqueIds.length > 0 ? uniqueIds[uniqueIds.length - 1] : null;
+
+    set((state) => ({
+      selectedEntityIds: uniqueIds,
+      selectedEntityId: primaryId,
+      inspectedComponents:
+        primaryId !== null ? (state.inspectedComponentsById[primaryId] ?? []) : [],
+    }));
+
+    if (primaryId === null) {
+      return;
+    }
+
+    await editorTransport.request('entity.select', { entityId: primaryId });
+
+    const inspectedPairs = await Promise.all(
+      uniqueIds.map(async (id) => {
+        const components = await editorTransport.request<ComponentSchema[]>('entity.inspect', {
+          entityId: id,
+        });
+        return [id, components] as const;
+      }),
+    );
+
+    set((state) => {
+      const nextById = { ...state.inspectedComponentsById };
+      for (const [id, components] of inspectedPairs) {
+        nextById[id] = components;
+      }
+      const nextPrimaryComponents =
+        state.selectedEntityId !== null
+          ? (nextById[state.selectedEntityId] ?? state.inspectedComponents)
+          : [];
+      return {
+        inspectedComponentsById: nextById,
+        inspectedComponents: nextPrimaryComponents,
+      };
     });
-    set({ inspectedComponents: components });
   },
 
   setEntityProperty: async (component, key, value) => {
@@ -134,17 +233,148 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
     if (entityId === null) {
       return;
     }
-    set((state) => ({
-      inspectedComponents: state.inspectedComponents.map((comp) =>
-        comp.component !== component
-          ? comp
-          : {
-              ...comp,
-              properties: comp.properties.map((p) => (p.key === key ? { ...p, value } : p)),
-            },
-      ),
-    }));
+    await get().setEntityPropertyById(entityId, component, key, value);
+  },
+
+  setEntityPropertyById: async (entityId, component, key, value) => {
+    set((state) => {
+      const existing = state.inspectedComponentsById[entityId];
+      const patched = existing
+        ? patchComponentProperty(existing, component, key, value)
+        : undefined;
+      const nextById = patched
+        ? { ...state.inspectedComponentsById, [entityId]: patched }
+        : state.inspectedComponentsById;
+
+      const nextPrimary =
+        state.selectedEntityId === entityId
+          ? patchComponentProperty(state.inspectedComponents, component, key, value)
+          : state.inspectedComponents;
+
+      return {
+        inspectedComponentsById: nextById,
+        inspectedComponents: nextPrimary,
+      };
+    });
     await editorTransport.request('entity.setProperty', { entityId, component, key, value });
+  },
+
+  setMultiEntityProperty: async (component, key, value) => {
+    const targetIds = get().selectedEntityIds;
+    if (targetIds.length === 0) {
+      return;
+    }
+
+    set((state) => {
+      const nextById = { ...state.inspectedComponentsById };
+      for (const id of targetIds) {
+        if (nextById[id]) {
+          nextById[id] = patchComponentProperty(nextById[id], component, key, value);
+        }
+      }
+      const nextPrimary =
+        state.selectedEntityId !== null && targetIds.includes(state.selectedEntityId)
+          ? patchComponentProperty(state.inspectedComponents, component, key, value)
+          : state.inspectedComponents;
+      return {
+        inspectedComponentsById: nextById,
+        inspectedComponents: nextPrimary,
+      };
+    });
+
+    await Promise.all(
+      targetIds.map((entityId) =>
+        editorTransport.request('entity.setProperty', { entityId, component, key, value }),
+      ),
+    );
+  },
+
+  createEntity: async (options = {}) => {
+    const result = await editorTransport.request<SceneMutationResult>('scene.createEntity', {
+      parentId: options.parentId ?? null,
+      name: options.name,
+      template: options.template ?? 'empty',
+    });
+    set({ scene: result.scene });
+    await get().selectEntity(result.entity.id);
+    return result.entity;
+  },
+
+  duplicateEntity: async (entityId) => {
+    const result = await editorTransport.request<SceneMutationResult>('scene.duplicateEntity', {
+      entityId,
+    });
+    set({ scene: result.scene });
+    await get().selectEntity(result.entity.id);
+    return result.entity;
+  },
+
+  deleteEntity: async (entityId) => {
+    const result = await editorTransport.request<SceneDeleteResult>('scene.deleteEntity', {
+      entityId,
+    });
+    const deletedSet = new Set(result.deletedIds);
+    const prevState = get();
+
+    const remainingSelected = prevState.selectedEntityIds.filter((id) => !deletedSet.has(id));
+    const nextHidden = prevState.hiddenEntityIds.filter((id) => !deletedSet.has(id));
+    const nextById = { ...prevState.inspectedComponentsById };
+    for (const id of result.deletedIds) {
+      delete nextById[id];
+    }
+
+    set({
+      scene: result.scene,
+      hiddenEntityIds: nextHidden,
+      inspectedComponentsById: nextById,
+    });
+
+    if (remainingSelected.length > 0) {
+      await get().setSelectedEntities(remainingSelected);
+    } else if (result.scene.length > 0) {
+      await get().selectEntity(result.scene[0].id);
+    } else {
+      set({
+        selectedEntityId: null,
+        selectedEntityIds: [],
+        inspectedComponents: [],
+      });
+    }
+
+    return result.deletedIds;
+  },
+
+  toggleEntityVisibility: (entityId) => {
+    set((state) => {
+      const exists = state.hiddenEntityIds.includes(entityId);
+      const nextHidden = exists
+        ? state.hiddenEntityIds.filter((id) => id !== entityId)
+        : [...state.hiddenEntityIds, entityId];
+      return { hiddenEntityIds: nextHidden };
+    });
+  },
+
+  inspectAllSceneEntities: async () => {
+    const ids = flattenSceneIds(get().scene);
+    const pairs = await Promise.all(
+      ids.map(async (id) => {
+        const components = await editorTransport.request<ComponentSchema[]>('entity.inspect', {
+          entityId: id,
+        });
+        return [id, components] as const;
+      }),
+    );
+
+    const fullMap: Record<number, ComponentSchema[]> = {};
+    for (const [id, components] of pairs) {
+      fullMap[id] = components;
+    }
+
+    set((state) => ({
+      inspectedComponentsById: { ...state.inspectedComponentsById, ...fullMap },
+    }));
+
+    return fullMap;
   },
 
   setActiveRenderer: async (renderer) => {
@@ -184,7 +414,9 @@ export const useEditorStore = create<EditorStoreState>((set, get) => ({
               ? feat
               : {
                   ...feat,
-                  properties: feat.properties.map((p) => (p.key === key ? { ...p, value } : p)),
+                  properties: feat.properties.map((p) =>
+                    p.key === key ? { ...p, value: structuredClone(value) } : p,
+                  ),
                 },
           ),
         },

@@ -43,6 +43,7 @@ describe('useEditorStore', () => {
     expect(state.connected).toBe(true);
     expect(state.scene.length).toBeGreaterThan(0);
     expect(state.selectedEntityId).toBe(state.scene[0].id);
+    expect(state.selectedEntityIds).toEqual([state.scene[0].id]);
     expect(state.inspectedComponents.length).toBeGreaterThan(0);
     expect(state.rendererState?.activeRenderer).toBe('deferred');
     expect(state.rdgGraph?.passes.length).toBeGreaterThan(0);
@@ -72,6 +73,81 @@ describe('useEditorStore', () => {
       .getState()
       .inspectedComponents.find((c) => c.component === 'light_component');
     expect(reloadedLight?.properties.find((p) => p.key === 'intensity')?.value).toBe(22.5);
+  });
+
+  it('supports multi-select toggling and batch-editing shared properties across selected entities', async () => {
+    const { useEditorStore, editorTransport, profilerStream } = await loadFreshStoreModules();
+    activeTransport = editorTransport;
+    resetStream = () => profilerStream.reset();
+    await useEditorStore.getState().initialize();
+
+    await useEditorStore.getState().selectEntity(4);
+    await useEditorStore.getState().selectEntity(5, { multi: true });
+
+    let state = useEditorStore.getState();
+    expect(state.selectedEntityIds).toEqual([4, 5]);
+    expect(state.selectedEntityId).toBe(5);
+    expect(state.inspectedComponentsById[4]?.length).toBeGreaterThan(0);
+    expect(state.inspectedComponentsById[5]?.length).toBeGreaterThan(0);
+
+    // Batch-edit roughness across both selected meshes
+    await useEditorStore.getState().setMultiEntityProperty('mesh_component', 'roughness', 0.22);
+
+    state = useEditorStore.getState();
+    const rough4 = state.inspectedComponentsById[4]
+      ?.find((c) => c.component === 'mesh_component')
+      ?.properties.find((p) => p.key === 'roughness')?.value;
+    const rough5 = state.inspectedComponentsById[5]
+      ?.find((c) => c.component === 'mesh_component')
+      ?.properties.find((p) => p.key === 'roughness')?.value;
+    expect(rough4).toBe(0.22);
+    expect(rough5).toBe(0.22);
+
+    // Verify persistence on transport after re-selecting entity 4 individually
+    await useEditorStore.getState().selectEntity(4);
+    const reloadedRough4 = useEditorStore
+      .getState()
+      .inspectedComponents.find((c) => c.component === 'mesh_component')
+      ?.properties.find((p) => p.key === 'roughness')?.value;
+    expect(reloadedRough4).toBe(0.22);
+
+    // Multi-toggle removes entity when clicked again
+    await useEditorStore.getState().selectEntity(5, { multi: true });
+    await useEditorStore.getState().selectEntity(4, { multi: true });
+    expect(useEditorStore.getState().selectedEntityIds).toEqual([5]);
+    expect(useEditorStore.getState().selectedEntityId).toBe(5);
+  });
+
+  it('supports mock scene CRUD, visibility toggles, and full scene inspection for snapshots', async () => {
+    const { useEditorStore, editorTransport, profilerStream } = await loadFreshStoreModules();
+    activeTransport = editorTransport;
+    resetStream = () => profilerStream.reset();
+    await useEditorStore.getState().initialize();
+
+    const created = await useEditorStore.getState().createEntity({
+      parentId: 3,
+      name: 'Courtyard Pillar',
+      template: 'mesh',
+    });
+    expect(created.parentId).toBe(3);
+    expect(useEditorStore.getState().selectedEntityId).toBe(created.id);
+
+    useEditorStore.getState().toggleEntityVisibility(created.id);
+    expect(useEditorStore.getState().hiddenEntityIds).toContain(created.id);
+
+    const duplicated = await useEditorStore.getState().duplicateEntity(created.id);
+    expect(duplicated.name).toBe('Courtyard Pillar (Copy)');
+    expect(useEditorStore.getState().selectedEntityId).toBe(duplicated.id);
+
+    const allInspected = await useEditorStore.getState().inspectAllSceneEntities();
+    expect(allInspected[created.id]).toBeDefined();
+    expect(allInspected[duplicated.id]).toBeDefined();
+
+    // Deleting selected entity falls back cleanly to another entity and clears hidden state
+    const deletedIds = await useEditorStore.getState().deleteEntity(created.id);
+    expect(deletedIds).toEqual([created.id]);
+    expect(useEditorStore.getState().hiddenEntityIds).not.toContain(created.id);
+    expect(useEditorStore.getState().inspectedComponentsById[created.id]).toBeUndefined();
   });
 
   it('updates renderer configuration, viewport rects, debug modes, and logs', async () => {
