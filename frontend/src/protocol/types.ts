@@ -5,19 +5,31 @@ export type PropertyKind =
   | 'vec3'
   | 'color3'
   | 'enum'
-  | 'string';
+  | 'string'
+  | 'texture'
+  | 'bitmask'
+  | 'curve';
 
-export type PropertyValue = boolean | number | string | [number, number, number];
+export type CurvePoint = [number, number];
+
+export type PropertyValue =
+  | boolean
+  | number
+  | string
+  | [number, number, number]
+  | CurvePoint[];
 
 export interface PropertyDesc {
   key: string;
   label: string;
   kind: PropertyKind;
   value: PropertyValue;
+  defaultValue?: PropertyValue;
   min?: number;
   max?: number;
   step?: number;
   options?: string[];
+  flags?: string[];
   hdr?: boolean;
   readOnly?: boolean;
 }
@@ -28,12 +40,24 @@ export interface ComponentSchema {
   properties: PropertyDesc[];
 }
 
+export type EntityTemplateKind = 'empty' | 'mesh' | 'light' | 'camera';
+
 export interface SceneNode {
   id: number;
   name: string;
   parentId: number | null;
   components: string[];
   children: SceneNode[];
+}
+
+export interface SceneMutationResult {
+  entity: SceneNode;
+  scene: SceneNode[];
+}
+
+export interface SceneDeleteResult {
+  deletedIds: number[];
+  scene: SceneNode[];
 }
 
 export type ViewportDebugMode =

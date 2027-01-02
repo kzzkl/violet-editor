@@ -81,3 +81,10 @@
 - **Root Cause**: `git worktree add` creates an empty `external/violet-engine/` directory with no `.git` marker. Running `git -C external/violet-engine status --porcelain` walks upward to the parent worktree repository and reports the worker's own `frontend/` changes as dirty submodule files.
 - **Guardrail / Fix**: Always check `Test-Path (Join-Path $EngineDir ".git")` before running `git -C $EngineDir status` (enforced in `scripts/verify.ps1`).
 - **References**: `scripts/verify.ps1`, `scripts/worktree.ps1`
+
+### [P-010] Shared-workspace subagents inherit uncommitted parent edits at spawn time
+- **Area**: `build`
+- **Symptom**: Launching parallel subagents with `Workspace: "share"` while another agent has uncommitted mid-refactor changes on the parent workspace copies those broken/uncommitted files into each subagent's isolated worktree, causing unrelated `tsc`/`vitest` failures.
+- **Root Cause**: `Workspace: "share"` snapshots uncommitted working-tree state from the parent into the new worktree when spawning.
+- **Guardrail / Fix**: Avoid spawning parallel subagents on a dirty parent tree when possible; if unavoidable, instruct each subagent to reset ONLY inherited unowned paths back to `HEAD` inside its own isolated worktree (`git checkout HEAD -- <unowned-paths>`) before verification so its branch diff stays strictly limited to owned files without touching the parent workspace.
+- **References**: `AGENTS.md` §5, `scripts/worktree.ps1`

@@ -48,17 +48,20 @@
 
 ## 2. Schema 驱动属性描述格式
 
-引擎侧 `schema_registry` 将 ECS 组件和 `render_feature` 的可编辑字段以统一 Schema 暴露，前端 `InspectorPanel` / `RendererPanel` 自动渲染控件：
+引擎侧 `schema_registry` 将 ECS 组件和 `render_feature` 的可编辑字段以统一 Schema 暴露，前端 `InspectorPanel` / `RendererPanel` 自动渲染控件。每个属性可附带可选 `defaultValue`（与 `value` 同类型），用于在 Inspector 中展示修改标记与一键重置默认值：
 
 | `kind` | JSON `value` 类型 | 前端控件 | 可选约束字段 |
 | :--- | :--- | :--- | :--- |
-| `bool` | `boolean` | Switch | `readOnly` |
-| `int` | `number` | `DragNumberInput` (整数) | `min`, `max`, `step` |
-| `float` | `number` | `DragNumberInput` (浮点) | `min`, `max`, `step`, `precision` |
-| `vec3` | `[number, number, number]` | `Vec3Input` (X/Y/Z 颜色标识) | `min`, `max`, `step` |
-| `color3` | `[number, number, number]` | `ColorInput` | `hdr` (`boolean`) |
-| `enum` | `string` | Select 下拉框 | `options: string[]` |
-| `string` | `string` | Text Input | `readOnly` |
+| `bool` | `boolean` | Switch | `readOnly`, `defaultValue` |
+| `int` | `number` | `DragNumberInput` (整数) | `min`, `max`, `step`, `readOnly`, `defaultValue` |
+| `float` | `number` | `DragNumberInput` (浮点) | `min`, `max`, `step`, `precision`, `readOnly`, `defaultValue` |
+| `vec3` | `[number, number, number]` | `Vec3Input` (X/Y/Z 颜色标识) | `min`, `max`, `step`, `readOnly`, `defaultValue` |
+| `color3` | `[number, number, number]` | `ColorInput` | `hdr` (`boolean`), `readOnly`, `defaultValue` |
+| `enum` | `string` | Select 下拉框 | `options: string[]`, `readOnly`, `defaultValue` |
+| `string` | `string` | Text Input | `readOnly`, `defaultValue` |
+| `texture` | `string` | `TextureSlotInput` (资源路径 + 预览色板/预设) | `readOnly`, `defaultValue` |
+| `bitmask` | `number` | `BitmaskInput` (按位切换 Flag Chips) | `flags: string[]`, `readOnly`, `defaultValue` |
+| `curve` | `Array<[number, number]>` | `CurveEditor` (可交互控制点曲线) | `readOnly`, `defaultValue` |
 
 ---
 
@@ -70,6 +73,9 @@
 
 ### `scene.*`
 - `scene.getHierarchy`：获取当前世界实体树 `SceneNode[]`
+- `scene.createEntity`：创建新实体 `{ parentId?: number | null, name?: string, template?: 'empty' | 'mesh' | 'light' | 'camera' }`，返回 `{ entity: SceneNode, scene: SceneNode[] }`
+- `scene.duplicateEntity`：深拷贝指定实体及其子树 `{ entityId: number }`，返回 `{ entity: SceneNode, scene: SceneNode[] }`
+- `scene.deleteEntity`：删除指定实体及其子树 `{ entityId: number }`，返回 `{ deletedIds: number[], scene: SceneNode[] }`
 - `scene.changed` *(Push)*：实体增删或层级变化通知
 
 ### `entity.*`
@@ -80,6 +86,7 @@
 ### `renderer.*`
 - `renderer.getState`：获取当前渲染器类型（`deferred` / `path_tracing`）、可用性及所有 `render_feature` Schema
 - `renderer.setActiveRenderer`：切换光栅化 / 路径追踪渲染器
+- `renderer.setVisibilityRendering`：切换光栅化渲染器的 Visibility Buffer 管线开关 `{ enabled: boolean }`
 - `renderer.setFeatureEnabled`：启用或禁用指定 `render_feature`
 - `renderer.setFeatureParam`：修改 `render_feature` 参数
 - `renderer.getRdgGraph`：获取最近一帧的 Render Graph Pass 与资源依赖快照

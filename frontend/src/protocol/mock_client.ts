@@ -1,14 +1,235 @@
 import type {
   ComponentSchema,
   EditorTransport,
+  EntityTemplateKind,
   LogEntry,
   ProfilerFrame,
+  PropertyDesc,
   PropertyValue,
   RdgGraphSnapshot,
   RendererKind,
   RendererState,
+  SceneDeleteResult,
+  SceneMutationResult,
   SceneNode,
 } from './types';
+
+function populateDefaultValues(props: PropertyDesc[]): PropertyDesc[] {
+  return props.map((prop) => ({
+    ...prop,
+    defaultValue:
+      prop.defaultValue !== undefined ? structuredClone(prop.defaultValue) : structuredClone(prop.value),
+  }));
+}
+
+function withComponentDefaults(components: ComponentSchema[]): ComponentSchema[] {
+  return components.map((comp) => ({
+    ...comp,
+    properties: populateDefaultValues(comp.properties),
+  }));
+}
+
+function createTransformComponent(
+  position: [number, number, number] = [0, 0, 0],
+  rotation: [number, number, number] = [0, 0, 0],
+  scale: [number, number, number] = [1, 1, 1],
+): ComponentSchema {
+  return {
+    component: 'transform_component',
+    label: 'Transform',
+    properties: populateDefaultValues([
+      { key: 'position', label: 'Position', kind: 'vec3', value: position, step: 0.1 },
+      { key: 'rotation', label: 'Rotation', kind: 'vec3', value: rotation, step: 0.5 },
+      { key: 'scale', label: 'Scale', kind: 'vec3', value: scale, step: 0.05 },
+    ]),
+  };
+}
+
+function createMeshComponent(overrides?: {
+  albedo?: [number, number, number];
+  albedoMap?: string;
+  normalMap?: string;
+  metallic?: number;
+  roughness?: number;
+  renderLayers?: number;
+}): ComponentSchema {
+  return {
+    component: 'mesh_component',
+    label: 'Mesh & PBR Material',
+    properties: populateDefaultValues([
+      { key: 'static', label: 'Static Mesh', kind: 'bool', value: true },
+      { key: 'clustered', label: 'Cluster LOD', kind: 'bool', value: true, readOnly: true },
+      {
+        key: 'albedo',
+        label: 'Albedo',
+        kind: 'color3',
+        value: overrides?.albedo ?? [0.85, 0.82, 0.78],
+      },
+      {
+        key: 'albedo_map',
+        label: 'Albedo Map',
+        kind: 'texture',
+        value: overrides?.albedoMap ?? 'assets/textures/sponza_arch_albedo.ktx2',
+      },
+      {
+        key: 'normal_map',
+        label: 'Normal Map',
+        kind: 'texture',
+        value: overrides?.normalMap ?? 'assets/textures/sponza_arch_normal.ktx2',
+      },
+      {
+        key: 'metallic',
+        label: 'Metallic',
+        kind: 'float',
+        value: overrides?.metallic ?? 0.1,
+        min: 0,
+        max: 1,
+        step: 0.01,
+      },
+      {
+        key: 'roughness',
+        label: 'Roughness',
+        kind: 'float',
+        value: overrides?.roughness ?? 0.65,
+        min: 0,
+        max: 1,
+        step: 0.01,
+      },
+      {
+        key: 'render_layers',
+        label: 'Render Layers',
+        kind: 'bitmask',
+        flags: ['MainPass', 'ShadowCaster', 'Reflection', 'GI', 'Outline'],
+        value: overrides?.renderLayers ?? 0b01111,
+      },
+    ]),
+  };
+}
+
+function createLightComponent(overrides?: {
+  type?: string;
+  color?: [number, number, number];
+  intensity?: number;
+  castShadow?: boolean;
+}): ComponentSchema {
+  return {
+    component: 'light_component',
+    label: 'Directional Light',
+    properties: populateDefaultValues([
+      {
+        key: 'type',
+        label: 'Type',
+        kind: 'enum',
+        options: ['Directional', 'Point', 'Spot'],
+        value: overrides?.type ?? 'Directional',
+      },
+      {
+        key: 'color',
+        label: 'Color',
+        kind: 'color3',
+        hdr: true,
+        value: overrides?.color ?? [1.0, 0.96, 0.88],
+      },
+      {
+        key: 'intensity',
+        label: 'Intensity',
+        kind: 'float',
+        value: overrides?.intensity ?? 10.0,
+        min: 0,
+        max: 30,
+        step: 0.1,
+      },
+      {
+        key: 'cast_shadow',
+        label: 'Cast Shadow',
+        kind: 'bool',
+        value: overrides?.castShadow ?? true,
+      },
+      {
+        key: 'light_layers',
+        label: 'Light Layers',
+        kind: 'bitmask',
+        flags: ['Default', 'Characters', 'Environment', 'Foliage'],
+        value: 0b1111,
+      },
+      {
+        key: 'falloff_curve',
+        label: 'Falloff Curve',
+        kind: 'curve',
+        value: [
+          [0, 1],
+          [0.35, 0.72],
+          [0.75, 0.2],
+          [1, 0],
+        ],
+      },
+    ]),
+  };
+}
+
+function createCameraComponent(): ComponentSchema {
+  return {
+    component: 'camera_component',
+    label: 'Camera',
+    properties: populateDefaultValues([
+      {
+        key: 'type',
+        label: 'Projection',
+        kind: 'enum',
+        options: ['Perspective', 'Orthographic'],
+        value: 'Perspective',
+      },
+      { key: 'fov', label: 'FOV (deg)', kind: 'float', value: 50, min: 15, max: 120, step: 0.5 },
+      { key: 'near_z', label: 'Near Z', kind: 'float', value: 0.1, min: 0.01, max: 10, step: 0.01 },
+      {
+        key: 'background',
+        label: 'Background',
+        kind: 'enum',
+        options: ['Atmosphere', 'Skybox'],
+        value: 'Atmosphere',
+      },
+      {
+        key: 'culling_mask',
+        label: 'Culling Mask',
+        kind: 'bitmask',
+        flags: ['Opaque', 'Transparent', 'Shadow', 'UI', 'Gizmo', 'Sky'],
+        value: 0b101111,
+      },
+    ]),
+  };
+}
+
+function createTemplateBlueprint(template: EntityTemplateKind): {
+  defaultName: string;
+  components: ComponentSchema[];
+} {
+  switch (template) {
+    case 'mesh':
+      return {
+        defaultName: 'New Mesh',
+        components: [createTransformComponent(), createMeshComponent({ albedoMap: '', normalMap: '' })],
+      };
+    case 'light':
+      return {
+        defaultName: 'New Light',
+        components: [
+          createTransformComponent([0, 6, 0], [-45, 30, 0]),
+          createLightComponent({ type: 'Point', intensity: 5.0 }),
+        ],
+      };
+    case 'camera':
+      return {
+        defaultName: 'New Camera',
+        components: [createTransformComponent([0, 2, -6]), createCameraComponent()],
+      };
+    case 'empty':
+    default:
+      return {
+        defaultName: 'New Entity',
+        components: [createTransformComponent()],
+      };
+  }
+}
 
 function createInitialScene(): SceneNode[] {
   return [
@@ -68,105 +289,117 @@ function createInitialScene(): SceneNode[] {
 function createInitialComponents(): Record<number, ComponentSchema[]> {
   return {
     1: [
-      {
-        component: 'transform_component',
-        label: 'Transform',
-        properties: [
-          { key: 'position', label: 'Position', kind: 'vec3', value: [0, 2.4, -10.0], step: 0.1 },
-          { key: 'rotation', label: 'Rotation', kind: 'vec3', value: [-8.0, 0.0, 0.0], step: 0.5 },
-          { key: 'scale', label: 'Scale', kind: 'vec3', value: [1, 1, 1], step: 0.05 },
-        ],
-      },
-      {
-        component: 'camera_component',
-        label: 'Camera',
-        properties: [
-          {
-            key: 'type',
-            label: 'Projection',
-            kind: 'enum',
-            options: ['Perspective', 'Orthographic'],
-            value: 'Perspective',
-          },
-          { key: 'fov', label: 'FOV (deg)', kind: 'float', value: 50, min: 15, max: 120, step: 0.5 },
-          { key: 'near_z', label: 'Near Z', kind: 'float', value: 0.1, min: 0.01, max: 10, step: 0.01 },
-          {
-            key: 'background',
-            label: 'Background',
-            kind: 'enum',
-            options: ['Atmosphere', 'Skybox'],
-            value: 'Atmosphere',
-          },
-        ],
-      },
-      {
-        component: 'first_person_control_component',
-        label: 'First Person Controller',
-        properties: [
-          { key: 'move_speed', label: 'Move Speed', kind: 'float', value: 12.0, min: 0.5, max: 500, step: 0.5 },
-        ],
-      },
+      createTransformComponent([0, 2.4, -10.0], [-8.0, 0.0, 0.0], [1, 1, 1]),
+      createCameraComponent(),
+      ...withComponentDefaults([
+        {
+          component: 'first_person_control_component',
+          label: 'First Person Controller',
+          properties: [
+            {
+              key: 'move_speed',
+              label: 'Move Speed',
+              kind: 'float',
+              value: 12.0,
+              min: 0.5,
+              max: 500,
+              step: 0.5,
+            },
+          ],
+        },
+      ]),
     ],
     2: [
-      {
-        component: 'transform_component',
-        label: 'Transform',
-        properties: [
-          { key: 'position', label: 'Position', kind: 'vec3', value: [0, 50, 0], step: 0.5 },
-          { key: 'rotation', label: 'Rotation', kind: 'vec3', value: [145, 145, 0], step: 1.0 },
-        ],
-      },
-      {
-        component: 'light_component',
-        label: 'Directional Light',
-        properties: [
-          {
-            key: 'type',
-            label: 'Type',
-            kind: 'enum',
-            options: ['Directional', 'Point', 'Spot'],
-            value: 'Directional',
-          },
-          { key: 'color', label: 'Color', kind: 'color3', hdr: true, value: [1.0, 0.96, 0.88] },
-          { key: 'intensity', label: 'Intensity', kind: 'float', value: 10.0, min: 0, max: 30, step: 0.1 },
-          { key: 'cast_shadow', label: 'Cast Shadow', kind: 'bool', value: true },
-        ],
-      },
-      {
-        component: 'atmosphere_component',
-        label: 'Atmosphere',
-        properties: [
-          { key: 'ground_color', label: 'Ground Albedo', kind: 'color3', value: [0.3, 0.3, 0.3] },
-        ],
-      },
+      ...withComponentDefaults([
+        {
+          component: 'transform_component',
+          label: 'Transform',
+          properties: [
+            { key: 'position', label: 'Position', kind: 'vec3', value: [0, 50, 0], step: 0.5 },
+            { key: 'rotation', label: 'Rotation', kind: 'vec3', value: [145, 145, 0], step: 1.0 },
+          ],
+        },
+      ]),
+      createLightComponent(),
+      ...withComponentDefaults([
+        {
+          component: 'atmosphere_component',
+          label: 'Atmosphere',
+          properties: [
+            { key: 'ground_color', label: 'Ground Albedo', kind: 'color3', value: [0.3, 0.3, 0.3] },
+            {
+              key: 'sky_lut',
+              label: 'Sky LUT',
+              kind: 'texture',
+              value: 'assets/textures/sky_transmittance_lut.ktx2',
+            },
+          ],
+        },
+      ]),
     ],
-    4: [
-      {
-        component: 'transform_component',
-        label: 'Transform',
-        properties: [
-          { key: 'position', label: 'Position', kind: 'vec3', value: [0, 0, 0], step: 0.1 },
-          { key: 'rotation', label: 'Rotation', kind: 'vec3', value: [0, 0, 0], step: 0.5 },
-          { key: 'scale', label: 'Scale', kind: 'vec3', value: [1, 1, 1], step: 0.05 },
-        ],
-      },
-      {
-        component: 'mesh_component',
-        label: 'Mesh & PBR Material',
-        properties: [
-          { key: 'static', label: 'Static Mesh', kind: 'bool', value: true },
-          { key: 'clustered', label: 'Cluster LOD', kind: 'bool', value: true, readOnly: true },
-          { key: 'albedo', label: 'Albedo', kind: 'color3', value: [0.85, 0.82, 0.78] },
-          { key: 'metallic', label: 'Metallic', kind: 'float', value: 0.1, min: 0, max: 1, step: 0.01 },
-          { key: 'roughness', label: 'Roughness', kind: 'float', value: 0.65, min: 0, max: 1, step: 0.01 },
-        ],
-      },
+    3: [
+      createTransformComponent([0, 0, 0], [0, 0, 0], [1, 1, 1]),
+      ...withComponentDefaults([
+        {
+          component: 'scene_component',
+          label: 'Scene Asset',
+          properties: [
+            {
+              key: 'source_asset',
+              label: 'Source Asset',
+              kind: 'string',
+              value: 'assets/scenes/sponza.gltf',
+              readOnly: true,
+            },
+            {
+              key: 'streaming_enabled',
+              label: 'Cluster Streaming',
+              kind: 'bool',
+              value: true,
+            },
+          ],
+        },
+      ]),
+    ],
+    4: [createTransformComponent(), createMeshComponent()],
+    5: [
+      createTransformComponent([4.2, 0, 1.5], [0, 90, 0], [1, 1, 1]),
+      createMeshComponent({
+        albedo: [0.72, 0.68, 0.61],
+        albedoMap: 'assets/textures/sponza_lion_albedo.ktx2',
+        normalMap: 'assets/textures/sponza_lion_normal.ktx2',
+        metallic: 0.25,
+        roughness: 0.48,
+        renderLayers: 0b01111,
+      }),
+    ],
+    6: [
+      createTransformComponent([-2.5, 4.8, 0], [0, 0, 0], [1, 1, 1]),
+      createMeshComponent({
+        albedo: [0.65, 0.14, 0.16],
+        albedoMap: 'assets/textures/sponza_fabric_albedo.ktx2',
+        normalMap: '',
+        metallic: 0.0,
+        roughness: 0.88,
+        renderLayers: 0b01011,
+      }),
+    ],
+    7: [
+      createTransformComponent([0, -0.05, 0], [0, 0, 0], [20, 1, 20]),
+      createMeshComponent({
+        albedo: [0.42, 0.41, 0.39],
+        albedoMap: 'assets/textures/sponza_floor_albedo.ktx2',
+        normalMap: 'assets/textures/sponza_floor_normal.ktx2',
+        metallic: 0.05,
+        roughness: 0.78,
+        renderLayers: 0b01111,
+      }),
     ],
   };
 }
 
 function createInitialRendererState(): RendererState {
-  return {
+  const state: RendererState = {
     activeRenderer: 'deferred',
     pathTracingAvailable: true,
     visibilityRendering: true,
@@ -204,6 +437,17 @@ function createInitialRendererState(): RendererState {
           { key: 'threshold', label: 'Threshold', kind: 'float', value: 1.0, min: 0, max: 2, step: 0.05 },
           { key: 'intensity', label: 'Intensity', kind: 'float', value: 0.35, min: 0, max: 2, step: 0.02 },
           { key: 'radius', label: 'Radius', kind: 'float', value: 0.65, min: 0.2, max: 1, step: 0.02 },
+          {
+            key: 'response_curve',
+            label: 'Response Curve',
+            kind: 'curve',
+            value: [
+              [0, 0],
+              [0.4, 0.15],
+              [0.75, 0.65],
+              [1, 1],
+            ],
+          },
         ],
       },
       {
@@ -221,6 +465,17 @@ function createInitialRendererState(): RendererState {
             value: 'AgX',
           },
           { key: 'dithering', label: 'Dithering', kind: 'bool', value: true },
+          {
+            key: 'toe_shoulder_curve',
+            label: 'Tone Curve',
+            kind: 'curve',
+            value: [
+              [0, 0],
+              [0.25, 0.18],
+              [0.7, 0.85],
+              [1, 1],
+            ],
+          },
         ],
       },
       {
@@ -271,6 +526,11 @@ function createInitialRendererState(): RendererState {
       },
     ],
   };
+
+  for (const feat of state.features) {
+    feat.properties = populateDefaultValues(feat.properties);
+  }
+  return state;
 }
 
 const MOCK_RDG: RdgGraphSnapshot = {
@@ -299,6 +559,38 @@ const MOCK_RDG: RdgGraphSnapshot = {
   ],
 };
 
+function findNode(nodes: SceneNode[], targetId: number): SceneNode | null {
+  for (const node of nodes) {
+    if (node.id === targetId) return node;
+    const found = findNode(node.children, targetId);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findNodeLocation(
+  nodes: SceneNode[],
+  targetId: number,
+  parentId: number | null = null,
+): { siblings: SceneNode[]; index: number; node: SceneNode; parentId: number | null } | null {
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i].id === targetId) {
+      return { siblings: nodes, index: i, node: nodes[i], parentId };
+    }
+    const nested = findNodeLocation(nodes[i].children, targetId, nodes[i].id);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function collectSubtreeIds(node: SceneNode, out: number[] = []): number[] {
+  out.push(node.id);
+  for (const child of node.children) {
+    collectSubtreeIds(child, out);
+  }
+  return out;
+}
+
 export class MockTransport implements EditorTransport {
   readonly mode = 'mock' as const;
 
@@ -312,7 +604,9 @@ export class MockTransport implements EditorTransport {
     { id: 4, timestamp: '12:00:02.011', level: 'warn', tag: 'vsm', message: 'Virtual Shadow Map page cache pressure at 72% (24 pages rendered this frame).' },
   ];
   private nextLogId = 5;
+  private nextEntityId = 8;
   private frameIndex = 1;
+  private profilerEnabled = true;
   private profilerTimer: number | null = null;
   private statusListeners = new Set<(connected: boolean) => void>();
   private notificationListeners = new Map<string, Set<(params: unknown) => void>>();
@@ -353,19 +647,118 @@ export class MockTransport implements EditorTransport {
       case 'scene.getHierarchy':
         return structuredClone(this.scene) as TResult;
 
+      case 'scene.createEntity': {
+        const rawTemplate = typeof params.template === 'string' ? params.template : 'empty';
+        const template: EntityTemplateKind =
+          rawTemplate === 'mesh' || rawTemplate === 'light' || rawTemplate === 'camera'
+            ? rawTemplate
+            : 'empty';
+        const blueprint = createTemplateBlueprint(template);
+        const requestedParentId =
+          typeof params.parentId === 'number' ? params.parentId : null;
+        const parentNode =
+          requestedParentId !== null ? findNode(this.scene, requestedParentId) : null;
+        const actualParentId = parentNode ? parentNode.id : null;
+        const id = this.nextEntityId++;
+        const customName =
+          typeof params.name === 'string' && params.name.trim().length > 0
+            ? params.name.trim()
+            : `${blueprint.defaultName} #${id}`;
+
+        const entity: SceneNode = {
+          id,
+          name: customName,
+          parentId: actualParentId,
+          components: blueprint.components.map((c) => c.component),
+          children: [],
+        };
+
+        this.components[id] = blueprint.components;
+        if (parentNode) {
+          parentNode.children.push(entity);
+        } else {
+          this.scene.push(entity);
+        }
+
+        const snapshot = structuredClone(this.scene);
+        this.emit('scene.changed', snapshot);
+        this.pushLog('info', 'ecs', `Created entity #${id} '${customName}' (${template}).`);
+        const result: SceneMutationResult = {
+          entity: structuredClone(entity),
+          scene: snapshot,
+        };
+        return result as TResult;
+      }
+
+      case 'scene.duplicateEntity': {
+        const entityId = Number(params.entityId);
+        const loc = findNodeLocation(this.scene, entityId);
+        if (!loc) {
+          throw new Error(`Cannot duplicate unknown entity #${entityId}`);
+        }
+
+        const cloneSubtree = (
+          source: SceneNode,
+          newParentId: number | null,
+          isRootClone: boolean,
+        ): SceneNode => {
+          const newId = this.nextEntityId++;
+          const sourceComps = this.components[source.id] ?? [createTransformComponent()];
+          this.components[newId] = structuredClone(sourceComps);
+          const cloned: SceneNode = {
+            id: newId,
+            name: isRootClone ? `${source.name} (Copy)` : source.name,
+            parentId: newParentId,
+            components: [...source.components],
+            children: [],
+          };
+          cloned.children = source.children.map((child) => cloneSubtree(child, newId, false));
+          return cloned;
+        };
+
+        const duplicated = cloneSubtree(loc.node, loc.parentId, true);
+        loc.siblings.splice(loc.index + 1, 0, duplicated);
+
+        const snapshot = structuredClone(this.scene);
+        this.emit('scene.changed', snapshot);
+        this.pushLog('info', 'ecs', `Duplicated entity #${entityId} -> #${duplicated.id} '${duplicated.name}'.`);
+        const result: SceneMutationResult = {
+          entity: structuredClone(duplicated),
+          scene: snapshot,
+        };
+        return result as TResult;
+      }
+
+      case 'scene.deleteEntity': {
+        const entityId = Number(params.entityId);
+        const loc = findNodeLocation(this.scene, entityId);
+        if (!loc) {
+          throw new Error(`Cannot delete unknown entity #${entityId}`);
+        }
+
+        const deletedIds = collectSubtreeIds(loc.node);
+        loc.siblings.splice(loc.index, 1);
+        for (const id of deletedIds) {
+          delete this.components[id];
+        }
+
+        const snapshot = structuredClone(this.scene);
+        this.emit('scene.changed', snapshot);
+        this.pushLog(
+          'info',
+          'ecs',
+          `Deleted entity #${entityId} '${loc.node.name}' (${deletedIds.length} node${deletedIds.length === 1 ? '' : 's'}).`,
+        );
+        const result: SceneDeleteResult = {
+          deletedIds,
+          scene: snapshot,
+        };
+        return result as TResult;
+      }
+
       case 'entity.inspect': {
         const entityId = Number(params.entityId);
-        const fallback: ComponentSchema[] = [
-          {
-            component: 'transform_component',
-            label: 'Transform',
-            properties: [
-              { key: 'position', label: 'Position', kind: 'vec3', value: [0, 0, 0], step: 0.1 },
-              { key: 'rotation', label: 'Rotation', kind: 'vec3', value: [0, 0, 0], step: 0.5 },
-              { key: 'scale', label: 'Scale', kind: 'vec3', value: [1, 1, 1], step: 0.05 },
-            ],
-          },
-        ];
+        const fallback: ComponentSchema[] = [createTransformComponent()];
         return structuredClone(this.components[entityId] ?? fallback) as TResult;
       }
 
@@ -374,11 +767,14 @@ export class MockTransport implements EditorTransport {
         const componentName = String(params.component);
         const key = String(params.key);
         const value = params.value as PropertyValue;
+        if (!this.components[entityId]) {
+          this.components[entityId] = [createTransformComponent()];
+        }
         const list = this.components[entityId];
         const comp = list?.find((c) => c.component === componentName);
         const prop = comp?.properties.find((p) => p.key === key);
         if (prop) {
-          prop.value = value;
+          prop.value = structuredClone(value);
           this.pushLog('trace', 'ecs', `Entity #${entityId}.${componentName}.${key} = ${JSON.stringify(value)}`);
         }
         return { ok: true } as TResult;
@@ -417,13 +813,22 @@ export class MockTransport implements EditorTransport {
         const feat = this.rendererState.features.find((f) => f.id === id);
         const prop = feat?.properties.find((p) => p.key === key);
         if (prop) {
-          prop.value = value;
+          prop.value = structuredClone(value);
         }
         return structuredClone(this.rendererState) as TResult;
       }
 
       case 'renderer.getRdgGraph':
         return structuredClone(MOCK_RDG) as TResult;
+
+      case 'profiler.subscribe': {
+        if (typeof params.enabled === 'boolean') {
+          this.profilerEnabled = params.enabled;
+        } else {
+          this.profilerEnabled = true;
+        }
+        return { ok: true, enabled: this.profilerEnabled } as TResult;
+      }
 
       case 'log.subscribe':
         return structuredClone(this.logs) as TResult;
@@ -455,6 +860,10 @@ export class MockTransport implements EditorTransport {
     }
 
     this.profilerTimer = window.setInterval(() => {
+      if (!this.profilerEnabled) {
+        return;
+      }
+
       const jitter = (base: number, amp = 0.08) =>
         Number((base * (1 + (Math.random() - 0.5) * amp)).toFixed(2));
 

@@ -1,6 +1,10 @@
 import React, { useRef, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { PropertyDesc, PropertyValue } from '@/protocol/types';
+import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
+import type { CurvePoint, PropertyDesc, PropertyValue } from '@/protocol/types';
+import { BitmaskInput } from './BitmaskInput';
+import { CurveEditor } from './CurveEditor';
+import { TextureSlotInput } from './TextureSlotInput';
+import { isPropertyModified } from './controlHelpers';
 
 function clamp(v: number, min?: number, max?: number): number {
   let out = v;
@@ -223,24 +227,45 @@ export const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
         onClick={() => setOpen((o) => !o)}
       >
         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
-          {open ? <ChevronDown className="w-3.5 h-3.5 text-zinc-400" /> : <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />}
+          {open ? (
+            <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+          )}
           <span>{title}</span>
         </div>
-        {trailing && (
-          <div onClick={(e) => e.stopPropagation()}>{trailing}</div>
-        )}
+        {trailing && <div onClick={(e) => e.stopPropagation()}>{trailing}</div>}
       </div>
       {open && <div className="px-2.5 py-2 space-y-1.5 bg-[#1b1b21]">{children}</div>}
     </div>
   );
 };
 
-interface SchemaPropertyRowProps {
+export interface SchemaPropertyRowProps {
   prop: PropertyDesc;
   onChange: (value: PropertyValue) => void;
+  mixed?: boolean;
+  onReset?: () => void;
 }
 
-export const SchemaPropertyRow: React.FC<SchemaPropertyRowProps> = ({ prop, onChange }) => {
+export const SchemaPropertyRow: React.FC<SchemaPropertyRowProps> = ({
+  prop,
+  onChange,
+  mixed = false,
+  onReset,
+}) => {
+  const modified = !mixed && isPropertyModified(prop);
+  const canReset = !prop.readOnly && prop.defaultValue !== undefined && modified;
+  const isMultiline = prop.kind === 'curve' || prop.kind === 'bitmask';
+
+  const handleReset = () => {
+    if (onReset) {
+      onReset();
+    } else if (prop.defaultValue !== undefined) {
+      onChange(structuredClone(prop.defaultValue));
+    }
+  };
+
   const renderControl = () => {
     switch (prop.kind) {
       case 'bool':
@@ -312,14 +337,77 @@ export const SchemaPropertyRow: React.FC<SchemaPropertyRowProps> = ({ prop, onCh
             className="w-full h-6 px-1.5 rounded bg-[#141418] border border-zinc-700/70 text-[11px] text-zinc-200 outline-none focus:border-violet-500"
           />
         );
+      case 'texture':
+        return (
+          <TextureSlotInput
+            value={String(prop.value)}
+            disabled={prop.readOnly}
+            onChange={(v) => onChange(v)}
+          />
+        );
+      case 'bitmask':
+        return (
+          <BitmaskInput
+            value={Number(prop.value)}
+            flags={prop.flags}
+            disabled={prop.readOnly}
+            onChange={(v) => onChange(v)}
+          />
+        );
+      case 'curve':
+        return (
+          <CurveEditor
+            value={prop.value as CurvePoint[]}
+            disabled={prop.readOnly}
+            onChange={(v) => onChange(v)}
+          />
+        );
     }
   };
 
   return (
-    <div className="grid grid-cols-[110px_1fr] items-center gap-2">
-      <span className="text-[11px] text-zinc-400 truncate" title={prop.label}>
-        {prop.label}
-      </span>
+    <div
+      className={`grid grid-cols-[120px_1fr] gap-2 ${
+        isMultiline ? 'items-start' : 'items-center'
+      }`}
+    >
+      <div
+        className={`flex items-center gap-1 min-w-0 ${isMultiline ? 'pt-1' : ''}`}
+      >
+        {modified && (
+          <span
+            className="w-1.5 h-1.5 rounded-full bg-violet-400 shrink-0"
+            title="Modified from default"
+          />
+        )}
+        <span
+          className={`text-[11px] truncate ${
+            modified ? 'text-zinc-200 font-medium' : 'text-zinc-400'
+          }`}
+          title={prop.label}
+        >
+          {prop.label}
+        </span>
+        {mixed && (
+          <span
+            className="px-1 py-px rounded text-[9px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0"
+            title="Selected entities have differing values for this property"
+          >
+            Mixed
+          </span>
+        )}
+        {canReset && (
+          <button
+            type="button"
+            title={`Reset ${prop.label} to default`}
+            aria-label={`Reset ${prop.label} to default`}
+            onClick={handleReset}
+            className="ml-auto p-0.5 rounded text-zinc-500 hover:text-violet-300 hover:bg-zinc-800 cursor-pointer shrink-0"
+          >
+            <RotateCcw className="w-2.5 h-2.5" />
+          </button>
+        )}
+      </div>
       <div className="min-w-0">{renderControl()}</div>
     </div>
   );
