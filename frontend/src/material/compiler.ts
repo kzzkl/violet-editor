@@ -1,5 +1,6 @@
 import {
   canConnectSocketTypes,
+  constantFieldToSocketType,
   dimensionToNumericType,
   getEffectiveCustomInputs,
   getNodeDefinition,
@@ -370,6 +371,7 @@ export function castNumericExpression(
 interface TypedExpr {
   expr: string;
   type: SocketType;
+  textureFallback?: [number, number, number, number];
 }
 
 function parseSwizzleMask(raw: string | undefined): { mask: string; valid: boolean } {
@@ -557,13 +559,18 @@ interface StageEmitOutput {
   outputsByNode: Map<string, Map<string, TypedExpr>>;
 }
 
+function formatUintLiteral(value: number | undefined): string {
+  const safe = Number.isFinite(value) ? Math.max(0, Math.floor(value!)) : 0;
+  return `${safe}u`;
+}
+
 function emitStage(
   stage: 'surface' | 'varying',
   orderedNodeIds: string[],
   nodesById: Map<string, MaterialNode>,
   incomingByTargetHandle: Map<string, MaterialEdge>,
   consumedHandlesByNode: Map<string, Set<string>>,
-  constantNameByNodeId: Map<string, string>,
+  constantFieldNameByKey: Map<string, string>,
   customHlslByNodeId: Map<string, PreparedCustomHlslNode>,
   diagnostics: CompileDiagnostic[],
 ): StageEmitOutput {
@@ -614,7 +621,7 @@ function emitStage(
   ): string => {
     const sampleVar = allocVar('tex_sample');
     const fallbackLiteral = formatVecLiteral(fallback);
-    if (!texFieldExpr) {
+    if (!texFieldExpr || texFieldExpr === '0u') {
       lines.push(`float4 ${sampleVar} = ${fallbackLiteral};`);
       return sampleVar;
     }
@@ -636,28 +643,64 @@ function emitStage(
     outputsByNode.set(nodeId, out);
 
     switch (node.kind) {
+      case 'material_constant': {
+        const fields = node.params.constantFields ?? [];
+        for (const field of fields) {
+          const memberName = constantFieldNameByKey.get(`${nodeId}:${field.id}`);
+          if (!memberName) continue;
+          out.set(field.id, {
+            expr: memberName,
+            type: constantFieldToSocketType(field.type),
+          });
+        }
+        break;
+      }
+
       case 'param_scalar': {
-        const field = constantNameByNodeId.get(nodeId)!;
-        out.set('out', { expr: field, type: 'float' });
+        // Standalone value nodes are embedded directly as inline shader constants (not in Material Constant struct).
+        const v = allocVar(sanitizeIdentifier(node.params.paramName, 'scalar_const'));
+        lines.push(`const float ${v} = ${formatFloat(node.params.scalar ?? 0.5)};`);
+        out.set('out', { expr: v, type: 'float' });
         break;
       }
 
       case 'param_vec2': {
-        const field = constantNameByNodeId.get(nodeId)!;
-        out.set('out', { expr: field, type: 'float2' });
+        const v = allocVar(sanitizeIdentifier(node.params.paramName, 'vec2_const'));
+        const v2 = node.params.vec2 ?? [1.0, 1.0];
+        lines.push(`const float2 ${v} = ${formatVecLiteral([v2[0], v2[1]])};`);
+        out.set('out', { expr: v, type: 'float2' });
         break;
       }
 
-      case 'param_vec3':
+      case 'param_vec3': {
+        const v = allocVar(sanitizeIdentifier(node.params.paramName, 'vec3_const'));
+        const v3 = node.params.vec3 ?? [0.0, 0.0, 0.0];
+        lines.push(`const float3 ${v} = ${formatVecLiteral([v3[0], v3[1], v3[2]])};`);
+        out.set('out', { expr: v, type: 'float3' });
+        break;
+      }
+
       case 'param_color3': {
-        const field = constantNameByNodeId.get(nodeId)!;
-        out.set('out', { expr: field, type: 'float3' });
+        const v = allocVar(sanitizeIdentifier(node.params.paramName, 'color_const'));
+        const c3 = node.params.color3 ?? [1.0, 1.0, 1.0];
+        lines.push(`const float3 ${v} = ${formatVecLiteral([c3[0], c3[1], c3[2]])};`);
+        out.set('out', { expr: v, type: 'float3' });
+        break;
+      }
+
+      case 'param_uint': {
+        const v = allocVar(sanitizeIdentifier(node.params.paramName, 'uint_const'));
+        lines.push(`const uint ${v} = ${formatUintLiteral(node.params.uintValue)};`);
+        out.set('out', { expr: v, type: 'uint' });
         break;
       }
 
       case 'param_texture2d': {
-        const field = constantNameByNodeId.get(nodeId)!;
-        out.set('tex', { expr: field, type: 'texture2d' });
+        // Legacy standalone Texture2D not connected to Material Constant embeds its fallback color inline.
+        const fallback: [number, number, number, number] = node.params.fallbackColor ?? [
+          1.0, 1.0, 1.0, 1.0,
+        ];
+        out.set('tex', { expr: '0u', type: 'texture2d', textureFallback: fallback });
 
         const consumed = consumedHandlesByNode.get(nodeId);
         const needsSample =
@@ -667,13 +710,8 @@ function emitStage(
           consumed.has('a');
 
         if (needsSample) {
-          const uvInput = getNumericInput(nodeId, 'uv', 'varying.uv', 'float2');
-          const uvExpr = castNumericExpression(uvInput.expr, uvInput.type, 'float2');
-          const sampler: SamplerPreset = node.params.sampler ?? 'linear_repeat';
-          const fallback: [number, number, number, number] = node.params.fallbackColor ?? [
-            1.0, 1.0, 1.0, 1.0,
-          ];
-          const sampleVar = emitTextureSample(field, uvExpr, sampler, fallback);
+          const sampleVar = allocVar(sanitizeIdentifier(node.params.paramName, 'inline_tex'));
+          lines.push(`const float4 ${sampleVar} = ${formatVecLiteral(fallback)};`);
           out.set('rgba', { expr: sampleVar, type: 'float4' });
           out.set('rgb', { expr: `${sampleVar}.rgb`, type: 'float3' });
           out.set('a', { expr: `${sampleVar}.a`, type: 'float' });
@@ -681,15 +719,31 @@ function emitStage(
         break;
       }
 
-      case 'sample_texture2d': {
-        const texInput = getInput(nodeId, 'tex');
-        const texExpr = texInput && texInput.type === 'texture2d' ? texInput.expr : null;
-        const uvInput = getNumericInput(nodeId, 'uv', 'varying.uv', 'float2');
-        const uvExpr = castNumericExpression(uvInput.expr, uvInput.type, 'float2');
-        const sampler: SamplerPreset = node.params.sampler ?? 'linear_repeat';
+      case 'bindless_texture2d': {
+        const idxInput = getInput(nodeId, 'index');
+        const idxExpr = idxInput && idxInput.type === 'uint' ? idxInput.expr : '0u';
         const fallback: [number, number, number, number] = node.params.fallbackColor ?? [
           1.0, 1.0, 1.0, 1.0,
         ];
+        out.set('tex', {
+          expr: idxExpr,
+          type: 'texture2d',
+          textureFallback: fallback,
+        });
+        break;
+      }
+
+      case 'sample_texture2d': {
+        const texInput = getInput(nodeId, 'tex');
+        const texExpr =
+          texInput && (texInput.type === 'texture2d' || texInput.type === 'uint')
+            ? texInput.expr
+            : null;
+        const uvInput = getNumericInput(nodeId, 'uv', 'varying.uv', 'float2');
+        const uvExpr = castNumericExpression(uvInput.expr, uvInput.type, 'float2');
+        const sampler: SamplerPreset = node.params.sampler ?? 'linear_repeat';
+        const fallback: [number, number, number, number] =
+          texInput?.textureFallback ?? node.params.fallbackColor ?? [1.0, 1.0, 1.0, 1.0];
         const sampleVar = emitTextureSample(texExpr, uvExpr, sampler, fallback);
         out.set('rgba', { expr: sampleVar, type: 'float4' });
         out.set('rgb', { expr: `${sampleVar}.rgb`, type: 'float3' });
@@ -984,15 +1038,17 @@ function emitStage(
 function buildConstantLayout(
   activeOrderedIds: string[],
   nodesById: Map<string, MaterialNode>,
+  consumedHandlesByNode: Map<string, Set<string>>,
+  textureBoundConstantKeys: Set<string>,
   usesTime: boolean,
   diagnostics: CompileDiagnostic[],
 ): {
   layout: ConstantFieldLayout[];
-  constantNameByNodeId: Map<string, string>;
+  constantFieldNameByKey: Map<string, string>;
   totalBytes: number;
 } {
   const layout: ConstantFieldLayout[] = [];
-  const constantNameByNodeId = new Map<string, string>();
+  const constantFieldNameByKey = new Map<string, string>();
   const usedNames = new Set<string>();
   if (usesTime) {
     // Reserve `time` so user params don't collide with the auto-injected `float time;` field.
@@ -1049,68 +1105,94 @@ function buildConstantLayout(
     offset += size;
   };
 
+  // ONLY fields exposed on `material_constant` nodes (plus auto-injected `time`) belong
+  // in the GPU Material Constant struct; standalone value nodes compile as inline shader constants.
   for (const nodeId of activeOrderedIds) {
     const node = nodesById.get(nodeId)!;
-    switch (node.kind) {
-      case 'param_scalar': {
-        const name = reserveUniqueName(node.params.paramName, 'scalar_param', nodeId);
-        constantNameByNodeId.set(nodeId, name);
-        pushField(nodeId, name, 'float', 'float', 4, false, formatFloatCpp(node.params.scalar ?? 0.5));
-        break;
+    if (node.kind !== 'material_constant') continue;
+
+    const consumed = consumedHandlesByNode.get(nodeId);
+    const fields = node.params.constantFields ?? [];
+    for (const field of fields) {
+      if (!consumed?.has(field.id)) continue;
+      const isTextureHandle =
+        field.type === 'uint' && textureBoundConstantKeys.has(`${nodeId}:${field.id}`);
+      const fallbackName = isTextureHandle
+        ? 'texture_param'
+        : field.type === 'uint'
+          ? 'uint_param'
+          : 'const_param';
+      const name = reserveUniqueName(field.name, fallbackName, nodeId);
+      constantFieldNameByKey.set(`${nodeId}:${field.id}`, name);
+
+      switch (field.type) {
+        case 'float':
+          pushField(nodeId, name, 'float', 'float', 4, false, formatFloatCpp(field.scalar ?? 0.5));
+          break;
+        case 'float2': {
+          const v2 = field.vec2 ?? [1.0, 1.0];
+          pushField(
+            nodeId,
+            name,
+            'float2',
+            'vec2f',
+            8,
+            false,
+            `{${formatFloatCpp(v2[0])}, ${formatFloatCpp(v2[1])}}`,
+          );
+          break;
+        }
+        case 'float3': {
+          const v3 = field.vec3 ?? [0.0, 0.0, 0.0];
+          pushField(
+            nodeId,
+            name,
+            'float3',
+            'vec3f',
+            12,
+            false,
+            `{${formatFloatCpp(v3[0])}, ${formatFloatCpp(v3[1])}, ${formatFloatCpp(v3[2])}}`,
+          );
+          break;
+        }
+        case 'float4': {
+          const v4 = field.vec4 ?? [0.0, 0.0, 0.0, 1.0];
+          pushField(
+            nodeId,
+            name,
+            'float4',
+            'vec4f',
+            16,
+            false,
+            `{${formatFloatCpp(v4[0])}, ${formatFloatCpp(v4[1])}, ${formatFloatCpp(v4[2])}, ${formatFloatCpp(v4[3])}}`,
+          );
+          break;
+        }
+        case 'color3': {
+          const c3 = field.color3 ?? [1.0, 1.0, 1.0];
+          pushField(
+            nodeId,
+            name,
+            'float3',
+            'vec3f',
+            12,
+            false,
+            `{${formatFloatCpp(c3[0])}, ${formatFloatCpp(c3[1])}, ${formatFloatCpp(c3[2])}}`,
+          );
+          break;
+        }
+        case 'uint':
+          pushField(
+            nodeId,
+            name,
+            'uint',
+            'std::uint32_t',
+            4,
+            isTextureHandle,
+            formatUintLiteral(field.uintValue),
+          );
+          break;
       }
-      case 'param_vec2': {
-        const name = reserveUniqueName(node.params.paramName, 'vec2_param', nodeId);
-        constantNameByNodeId.set(nodeId, name);
-        const v = node.params.vec2 ?? [1.0, 1.0];
-        pushField(
-          nodeId,
-          name,
-          'float2',
-          'vec2f',
-          8,
-          false,
-          `{${formatFloatCpp(v[0])}, ${formatFloatCpp(v[1])}}`,
-        );
-        break;
-      }
-      case 'param_vec3': {
-        const name = reserveUniqueName(node.params.paramName, 'vec3_param', nodeId);
-        constantNameByNodeId.set(nodeId, name);
-        const v = node.params.vec3 ?? [0.0, 0.0, 0.0];
-        pushField(
-          nodeId,
-          name,
-          'float3',
-          'vec3f',
-          12,
-          false,
-          `{${formatFloatCpp(v[0])}, ${formatFloatCpp(v[1])}, ${formatFloatCpp(v[2])}}`,
-        );
-        break;
-      }
-      case 'param_color3': {
-        const name = reserveUniqueName(node.params.paramName, 'color_param', nodeId);
-        constantNameByNodeId.set(nodeId, name);
-        const c = node.params.color3 ?? [1.0, 1.0, 1.0];
-        pushField(
-          nodeId,
-          name,
-          'float3',
-          'vec3f',
-          12,
-          false,
-          `{${formatFloatCpp(c[0])}, ${formatFloatCpp(c[1])}, ${formatFloatCpp(c[2])}}`,
-        );
-        break;
-      }
-      case 'param_texture2d': {
-        const name = reserveUniqueName(node.params.paramName, 'texture_param', nodeId);
-        constantNameByNodeId.set(nodeId, name);
-        pushField(nodeId, name, 'uint', 'std::uint32_t', 4, true, '0u');
-        break;
-      }
-      default:
-        break;
     }
   }
 
@@ -1120,7 +1202,7 @@ function buildConstantLayout(
     pushField(timeNodeId, 'time', 'float', 'float', 4, false, '0.0f');
   }
 
-  return { layout, constantNameByNodeId, totalBytes: offset };
+  return { layout, constantFieldNameByKey, totalBytes: offset };
 }
 
 function indentBlock(lines: string[], spaces: number): string[] {
@@ -1186,7 +1268,9 @@ function buildCppHeader(
       lines.push('    }');
     } else {
       const paramType =
-        field.cppType === 'float' ? 'float' : `const ${field.cppType}&`;
+        field.cppType === 'float' || field.cppType === 'std::uint32_t'
+          ? field.cppType
+          : `const ${field.cppType}&`;
       lines.push(`    void set_${field.name}(${paramType} value)`);
       lines.push('    {');
       lines.push(`        get_constant().${field.name} = value;`);
@@ -1372,9 +1456,28 @@ export function compileMaterialGraph(graph: MaterialGraph): CompileResult {
   };
 
   // 5. Build deterministic material constant layout & validate custom HLSL nodes.
-  const { layout: constantLayout, constantNameByNodeId, totalBytes } = buildConstantLayout(
+  const allConsumedHandles = buildConsumedMap(allActiveSet);
+  const textureBoundConstantKeys = new Set<string>();
+  for (const edge of validEdges) {
+    if (!allActiveSet.has(edge.source) || !allActiveSet.has(edge.target)) continue;
+    const dst = nodesById.get(edge.target);
+    if (
+      (dst?.kind === 'bindless_texture2d' && edge.targetHandle === 'index') ||
+      (dst?.kind === 'sample_texture2d' && edge.targetHandle === 'tex')
+    ) {
+      textureBoundConstantKeys.add(`${edge.source}:${edge.sourceHandle}`);
+    }
+  }
+
+  const {
+    layout: constantLayout,
+    constantFieldNameByKey,
+    totalBytes,
+  } = buildConstantLayout(
     activeOrderedIds,
     nodesById,
+    allConsumedHandles,
+    textureBoundConstantKeys,
     usesTime,
     diagnostics,
   );
@@ -1399,7 +1502,7 @@ export function compileMaterialGraph(graph: MaterialGraph): CompileResult {
         nodesById,
         incomingByTargetHandle,
         buildConsumedMap(wpoReachable),
-        constantNameByNodeId,
+        constantFieldNameByKey,
         customHlslByNodeId,
         diagnostics,
       )
@@ -1451,7 +1554,7 @@ export function compileMaterialGraph(graph: MaterialGraph): CompileResult {
     nodesById,
     incomingByTargetHandle,
     buildConsumedMap(surfaceReachable),
-    constantNameByNodeId,
+    constantFieldNameByKey,
     customHlslByNodeId,
     diagnostics,
   );

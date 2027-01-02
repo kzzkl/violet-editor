@@ -1,16 +1,19 @@
-export type SocketType = 'float' | 'float2' | 'float3' | 'float4' | 'texture2d';
+export type SocketType = 'float' | 'float2' | 'float3' | 'float4' | 'uint' | 'texture2d';
 
-export type NumericSocketType = Exclude<SocketType, 'texture2d'>;
+export type NumericSocketType = Exclude<SocketType, 'texture2d' | 'uint'>;
 
 export type NodeCategory = 'output' | 'parameter' | 'input' | 'math' | 'utility';
 
 export type MaterialNodeKind =
+  | 'material_constant'
   | 'pbr_output'
   | 'param_scalar'
   | 'param_vec2'
   | 'param_vec3'
   | 'param_color3'
+  | 'param_uint'
   | 'param_texture2d'
+  | 'bindless_texture2d'
   | 'sample_texture2d'
   | 'input_uv'
   | 'input_world_pos'
@@ -42,6 +45,27 @@ export interface CustomHlslInputDef {
   type: NumericSocketType;
 }
 
+export type MaterialConstantFieldType =
+  | 'float'
+  | 'float2'
+  | 'float3'
+  | 'float4'
+  | 'color3'
+  | 'uint';
+
+export interface MaterialConstantField {
+  id: string;
+  name: string;
+  type: MaterialConstantFieldType;
+  scalar?: number;
+  uintValue?: number;
+  vec2?: [number, number];
+  vec3?: [number, number, number];
+  vec4?: [number, number, number, number];
+  color3?: [number, number, number];
+  fallbackColor?: [number, number, number, number];
+}
+
 export type SamplerPreset =
   | 'linear_repeat'
   | 'linear_clamp'
@@ -66,6 +90,7 @@ export interface MaterialNodeParams {
   /** Exposed constant name in HLSL/C++ for parameter nodes. */
   paramName?: string;
   scalar?: number;
+  uintValue?: number;
   vec2?: [number, number];
   vec3?: [number, number, number];
   color3?: [number, number, number];
@@ -87,6 +112,8 @@ export interface MaterialNodeParams {
   customGlslCode?: string;
   customOutputType?: NumericSocketType;
   customInputs?: CustomHlslInputDef[];
+  /** Unified Material Constant node field definitions (ComfyUI-style struct inputs). */
+  constantFields?: MaterialConstantField[];
 }
 
 export interface MaterialNode {

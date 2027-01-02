@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { castNumericExpression, compileMaterialGraph, sanitizeIdentifier } from '@/material/compiler';
 import { createDefaultMaterialGraph } from '@/material/defaultGraph';
-import { createMaterialNode } from '@/material/nodeRegistry';
+import { createDefaultConstantField, createMaterialNode } from '@/material/nodeRegistry';
 import type { MaterialGraph } from '@/material/types';
 
 describe('material graph compiler', () => {
@@ -38,7 +38,9 @@ describe('material graph compiler', () => {
     );
     expect(res.cppHeader).toContain('void set_albedo_texture(texture_2d* texture)');
     expect(res.cppHeader).toContain('texture->get_srv()->get_bindless()');
-    expect(res.cppHeader).toContain(`static_assert(sizeof(custom_pbr_material_constant) == ${res.stats.constantBytes});`);
+    expect(res.cppHeader).toContain(
+      `static_assert(sizeof(custom_pbr_material_constant) == ${res.stats.constantBytes});`,
+    );
     expect(res.stats.usesTangentNormal).toBe(true);
     expect(res.stats.prunedNodes).toBe(0);
   });
@@ -82,11 +84,12 @@ describe('material graph compiler', () => {
     expect(res.diagnostics.some((d) => d.code === 'CYCLE_DETECTED')).toBe(true);
   });
 
-  it('rejects incompatible texture2d <-> numeric socket connections', () => {
-    const graph: MaterialGraph = {
+  it('rejects incompatible texture2d / uint <-> float socket connections while allowing uint -> Sample Texture2D directly', () => {
+    // 1. texture2d cannot connect directly to float3 albedo
+    const badTexGraph: MaterialGraph = {
       materialName: 'bad_type_mat',
       nodes: [
-        createMaterialNode('param_texture2d', 'tex', { x: 0, y: 0 }),
+        createMaterialNode('bindless_texture2d', 'tex', { x: 0, y: 0 }),
         createMaterialNode('pbr_output', 'out', { x: 200, y: 0 }),
       ],
       edges: [
@@ -94,9 +97,98 @@ describe('material graph compiler', () => {
       ],
     };
 
+    const badTexRes = compileMaterialGraph(badTexGraph);
+    expect(badTexRes.ok).toBe(false);
+    expect(badTexRes.diagnostics.some((d) => d.code === 'TYPE_MISMATCH')).toBe(true);
+
+    // 2. uint cannot connect directly to float3 albedo
+    const badUintToFloat: MaterialGraph = {
+      materialName: 'bad_uint_to_float',
+      nodes: [
+        createMaterialNode('material_constant', 'mc', { x: 0, y: 0 }, {
+          constantFields: [createDefaultConstantField('f_tex', 'albedo_texture', 'uint')],
+        }),
+        createMaterialNode('pbr_output', 'out', { x: 200, y: 0 }),
+      ],
+      edges: [
+        { id: 'e1', source: 'mc', sourceHandle: 'f_tex', target: 'out', targetHandle: 'albedo' },
+      ],
+    };
+    const badUintRes = compileMaterialGraph(badUintToFloat);
+    expect(badUintRes.ok).toBe(false);
+    expect(badUintRes.diagnostics.some((d) => d.code === 'TYPE_MISMATCH')).toBe(true);
+
+    // 3. Material Constant `uint` CAN connect directly to Sample Texture2D.tex
+    const directUintToSample: MaterialGraph = {
+      materialName: 'direct_uint_sample',
+      nodes: [
+        createMaterialNode('material_constant', 'mc', { x: 0, y: 0 }, {
+          constantFields: [createDefaultConstantField('f_tex', 'albedo_texture', 'uint')],
+        }),
+        createMaterialNode('sample_texture2d', 'samp', { x: 200, y: 0 }),
+        createMaterialNode('pbr_output', 'out', { x: 400, y: 0 }),
+      ],
+      edges: [
+        { id: 'e1', source: 'mc', sourceHandle: 'f_tex', target: 'samp', targetHandle: 'tex' },
+        { id: 'e2', source: 'samp', sourceHandle: 'rgb', target: 'out', targetHandle: 'albedo' },
+      ],
+    };
+    const directRes = compileMaterialGraph(directUintToSample);
+    expect(directRes.ok).toBe(true);
+    expect(directRes.fullHlsli).toContain('ResourceDescriptorHeap[albedo_texture]');
+    expect(directRes.cppHeader).toContain('void set_albedo_texture(texture_2d* texture)');
+  });
+
+  it('embeds standalone value nodes as inline shader constants and only puts Material Constant fields in struct', () => {
+    const graph: MaterialGraph = {
+      materialName: 'inline_vs_constant',
+      nodes: [
+        createMaterialNode('material_constant', 'mc', { x: 0, y: 0 }, {
+          constantFields: [
+            createDefaultConstantField('f_albedo', 'exposed_albedo', 'color3', {
+              color3: [0.9, 0.8, 0.7],
+            }),
+          ],
+        }),
+        createMaterialNode('param_scalar', 's', { x: 0, y: 120 }, {
+          paramName: 'inline_rough',
+          scalar: 0.42,
+        }),
+        createMaterialNode('param_vec2', 'v2', { x: 0, y: 200 }, {
+          paramName: 'inline_uv',
+          vec2: [2.0, 3.0],
+        }),
+        createMaterialNode('param_color3', 'c3', { x: 0, y: 280 }, {
+          paramName: 'inline_emissive',
+          color3: [0.1, 0.2, 0.3],
+        }),
+        createMaterialNode('pbr_output', 'out', { x: 320, y: 40 }),
+      ],
+      edges: [
+        { id: 'e1', source: 'mc', sourceHandle: 'f_albedo', target: 'out', targetHandle: 'albedo' },
+        { id: 'e2', source: 's', sourceHandle: 'out', target: 'out', targetHandle: 'roughness' },
+        { id: 'e3', source: 'c3', sourceHandle: 'out', target: 'out', targetHandle: 'emissive' },
+        { id: 'e4', source: 'v2', sourceHandle: 'out', target: 'out', targetHandle: 'metallic' },
+      ],
+    };
+
     const res = compileMaterialGraph(graph);
-    expect(res.ok).toBe(false);
-    expect(res.diagnostics.some((d) => d.code === 'TYPE_MISMATCH')).toBe(true);
+    expect(res.ok).toBe(true);
+
+    // ONLY Material Constant fields appear in constantLayout & C++ constant struct
+    expect(res.constantLayout.map((f) => f.name)).toEqual(['exposed_albedo']);
+    expect(res.stats.constantBytes).toBe(12);
+    expect(res.cppHeader).not.toContain('inline_rough');
+    expect(res.cppHeader).not.toContain('inline_emissive');
+    expect(res.cppHeader).not.toContain('inline_uv');
+
+    // Standalone value nodes are emitted as inline `const` values inside evaluate_surface
+    expect(res.surfaceOnly).toContain('const float inline_rough_');
+    expect(res.surfaceOnly).toContain('0.42;');
+    expect(res.surfaceOnly).toContain('const float3 inline_emissive_');
+    expect(res.surfaceOnly).toContain('float3(0.1, 0.2, 0.3);');
+    expect(res.surfaceOnly).toContain('const float2 inline_uv_');
+    expect(res.surfaceOnly).toContain('float2(2.0, 3.0);');
   });
 
   it('automatically casts numeric scalars and vectors across dimensions', () => {
@@ -109,15 +201,19 @@ describe('material graph compiler', () => {
     const graph: MaterialGraph = {
       materialName: 'cast_mat',
       nodes: [
-        createMaterialNode('param_scalar', 's', { x: 0, y: 0 }, { paramName: 'gray' }),
-        createMaterialNode('param_vec2', 'v2', { x: 0, y: 80 }, { paramName: 'rg' }),
-        createMaterialNode('param_color3', 'c3', { x: 0, y: 160 }, { paramName: 'tint' }),
+        createMaterialNode('material_constant', 'mc', { x: 0, y: 0 }, {
+          constantFields: [
+            createDefaultConstantField('f_s', 'gray', 'float'),
+            createDefaultConstantField('f_v2', 'rg', 'float2'),
+            createDefaultConstantField('f_c3', 'tint', 'color3'),
+          ],
+        }),
         createMaterialNode('pbr_output', 'out', { x: 300, y: 0 }),
       ],
       edges: [
-        { id: 'e1', source: 's', sourceHandle: 'out', target: 'out', targetHandle: 'albedo' },
-        { id: 'e2', source: 'v2', sourceHandle: 'out', target: 'out', targetHandle: 'emissive' },
-        { id: 'e3', source: 'c3', sourceHandle: 'out', target: 'out', targetHandle: 'roughness' },
+        { id: 'e1', source: 'mc', sourceHandle: 'f_s', target: 'out', targetHandle: 'albedo' },
+        { id: 'e2', source: 'mc', sourceHandle: 'f_v2', target: 'out', targetHandle: 'emissive' },
+        { id: 'e3', source: 'mc', sourceHandle: 'f_c3', target: 'out', targetHandle: 'roughness' },
       ],
     };
 
@@ -128,17 +224,22 @@ describe('material graph compiler', () => {
     expect(res.surfaceOnly).toContain('surface.roughness = tint.x;');
   });
 
-  it('prunes unreachable dead nodes and excludes their constants', () => {
+  it('prunes unreachable dead nodes and unconnected Material Constant fields', () => {
     const graph: MaterialGraph = {
       materialName: 'pruned_mat',
       nodes: [
-        createMaterialNode('param_color3', 'live_color', { x: 0, y: 0 }, { paramName: 'used_albedo' }),
+        createMaterialNode('material_constant', 'mc', { x: 0, y: 0 }, {
+          constantFields: [
+            createDefaultConstantField('f_live', 'used_albedo', 'color3'),
+            createDefaultConstantField('f_dead', 'unused_const_field', 'float'),
+          ],
+        }),
         createMaterialNode('param_scalar', 'dead_scalar', { x: 0, y: 100 }, { paramName: 'unused_param' }),
         createMaterialNode('math_add', 'dead_math', { x: 100, y: 100 }),
         createMaterialNode('pbr_output', 'out', { x: 300, y: 0 }),
       ],
       edges: [
-        { id: 'e1', source: 'live_color', sourceHandle: 'out', target: 'out', targetHandle: 'albedo' },
+        { id: 'e1', source: 'mc', sourceHandle: 'f_live', target: 'out', targetHandle: 'albedo' },
         { id: 'e2', source: 'dead_scalar', sourceHandle: 'out', target: 'dead_math', targetHandle: 'a' },
       ],
     };
@@ -149,23 +250,30 @@ describe('material graph compiler', () => {
     expect(res.stats.prunedNodes).toBe(2);
     expect(res.stats.activeNodes).toBe(2);
     expect(res.fullHlsli).toContain('used_albedo');
+    expect(res.fullHlsli).not.toContain('unused_const_field');
     expect(res.fullHlsli).not.toContain('unused_param');
     expect(res.constantLayout.map((f) => f.name)).toEqual(['used_albedo']);
   });
 
-  it('supports world_position_offset in evaluate_varying with mip-0 texture sampling and Time constant', () => {
+  it('supports world_position_offset in evaluate_varying with mip-0 bindless texture sampling and Time constant', () => {
     const graph: MaterialGraph = {
       materialName: 'wpo_wave',
       nodes: [
-        createMaterialNode('param_texture2d', 'disp_tex', { x: 0, y: 0 }, { paramName: 'disp_map' }),
+        createMaterialNode('material_constant', 'mc', { x: 0, y: 0 }, {
+          constantFields: [createDefaultConstantField('f_disp', 'disp_map', 'uint')],
+        }),
+        createMaterialNode('bindless_texture2d', 'disp_obj', { x: 120, y: 0 }),
+        createMaterialNode('sample_texture2d', 'disp_sample', { x: 240, y: 0 }),
         createMaterialNode('input_time', 'time_in', { x: 0, y: 100 }),
         createMaterialNode('input_world_normal', 'wn', { x: 0, y: 200 }),
-        createMaterialNode('math_mul', 'm1', { x: 150, y: 50 }),
-        createMaterialNode('math_mul', 'm2', { x: 250, y: 120 }),
-        createMaterialNode('pbr_output', 'out', { x: 400, y: 100 }),
+        createMaterialNode('math_mul', 'm1', { x: 360, y: 50 }),
+        createMaterialNode('math_mul', 'm2', { x: 480, y: 120 }),
+        createMaterialNode('pbr_output', 'out', { x: 640, y: 100 }),
       ],
       edges: [
-        { id: 'e1', source: 'disp_tex', sourceHandle: 'a', target: 'm1', targetHandle: 'a' },
+        { id: 'e0a', source: 'mc', sourceHandle: 'f_disp', target: 'disp_obj', targetHandle: 'index' },
+        { id: 'e0b', source: 'disp_obj', sourceHandle: 'tex', target: 'disp_sample', targetHandle: 'tex' },
+        { id: 'e1', source: 'disp_sample', sourceHandle: 'a', target: 'm1', targetHandle: 'a' },
         { id: 'e2', source: 'time_in', sourceHandle: 'out', target: 'm1', targetHandle: 'b' },
         { id: 'e3', source: 'wn', sourceHandle: 'out', target: 'm2', targetHandle: 'a' },
         { id: 'e4', source: 'm1', sourceHandle: 'out', target: 'm2', targetHandle: 'b' },
@@ -183,27 +291,37 @@ describe('material graph compiler', () => {
     expect(res.ok).toBe(true);
     expect(res.stats.usesWorldPositionOffset).toBe(true);
     expect(res.stats.usesTime).toBe(true);
+    expect(res.fullHlsli).toContain('uint disp_map;');
     expect(res.fullHlsli).toContain('float time;');
     expect(res.fullHlsli).toContain('varying.position_ws += ');
-    expect(res.fullHlsli).toContain('context.sample_texture(tex_sample_0_tex, linear_repeat_sampler, varying.uv, 0.0)');
+    expect(res.fullHlsli).toContain(
+      'context.sample_texture(tex_sample_0_tex, linear_repeat_sampler, varying.uv, 0.0)',
+    );
+    expect(res.cppHeader).toContain('void set_disp_map(texture_2d* texture)');
     expect(res.cppHeader).toContain('void set_time(float value)');
   });
 
-  it('supports texture2d socket wired into sample_texture2d without emitting redundant sample', () => {
+  it('converts Material Constant uint via Bindless Texture2D into Sample Texture2D with custom UV', () => {
     const graph: MaterialGraph = {
       materialName: 'shared_tex_mat',
       nodes: [
-        createMaterialNode('param_texture2d', 'tex', { x: 0, y: 0 }, { paramName: 'detail_tex' }),
+        createMaterialNode('material_constant', 'mc', { x: 0, y: 0 }, {
+          constantFields: [
+            createDefaultConstantField('f_tex', 'detail_tex', 'uint'),
+            createDefaultConstantField('f_tile', 'tiling', 'float2'),
+          ],
+        }),
+        createMaterialNode('bindless_texture2d', 'tex_obj', { x: 140, y: 0 }),
         createMaterialNode('input_uv', 'uv', { x: 0, y: 120 }),
-        createMaterialNode('param_vec2', 'tile', { x: 0, y: 200 }, { paramName: 'tiling' }),
         createMaterialNode('math_mul', 'uv_mul', { x: 140, y: 150 }),
-        createMaterialNode('sample_texture2d', 'sampler', { x: 280, y: 80 }, { sampler: 'linear_clamp' }),
-        createMaterialNode('pbr_output', 'out', { x: 460, y: 80 }),
+        createMaterialNode('sample_texture2d', 'sampler', { x: 300, y: 80 }, { sampler: 'linear_clamp' }),
+        createMaterialNode('pbr_output', 'out', { x: 480, y: 80 }),
       ],
       edges: [
+        { id: 'e0', source: 'mc', sourceHandle: 'f_tex', target: 'tex_obj', targetHandle: 'index' },
         { id: 'e1', source: 'uv', sourceHandle: 'out', target: 'uv_mul', targetHandle: 'a' },
-        { id: 'e2', source: 'tile', sourceHandle: 'out', target: 'uv_mul', targetHandle: 'b' },
-        { id: 'e3', source: 'tex', sourceHandle: 'tex', target: 'sampler', targetHandle: 'tex' },
+        { id: 'e2', source: 'mc', sourceHandle: 'f_tile', target: 'uv_mul', targetHandle: 'b' },
+        { id: 'e3', source: 'tex_obj', sourceHandle: 'tex', target: 'sampler', targetHandle: 'tex' },
         { id: 'e4', source: 'uv_mul', sourceHandle: 'out', target: 'sampler', targetHandle: 'uv' },
         { id: 'e5', source: 'sampler', sourceHandle: 'rgb', target: 'out', targetHandle: 'albedo' },
       ],
@@ -211,7 +329,6 @@ describe('material graph compiler', () => {
 
     const res = compileMaterialGraph(graph);
     expect(res.ok).toBe(true);
-    // Only one ResourceDescriptorHeap lookup should be emitted (on sample_texture2d, not param_texture2d)
     const heapMatches = res.surfaceOnly.match(/ResourceDescriptorHeap\[detail_tex\]/g) ?? [];
     expect(heapMatches).toHaveLength(1);
     expect(res.surfaceOnly).toContain('get_linear_clamp_sampler()');
@@ -221,21 +338,29 @@ describe('material graph compiler', () => {
     const graph: MaterialGraph = {
       materialName: 'layout_check',
       nodes: [
-        createMaterialNode('param_color3', 'a_albedo', { x: 0, y: 0 }, { paramName: 'albedo' }),
-        createMaterialNode('param_texture2d', 'b_tex', { x: 0, y: 80 }, { paramName: 'albedo_texture' }),
-        createMaterialNode('param_scalar', 'c_rough', { x: 0, y: 160 }, { paramName: 'roughness' }),
-        createMaterialNode('param_vec3', 'd_nws', { x: 0, y: 240 }, { paramName: 'world_n' }),
-        createMaterialNode('param_vec3', 'e_nts', { x: 0, y: 320 }, { paramName: 'tangent_n' }),
-        createMaterialNode('math_mul', 'f_mul', { x: 180, y: 40 }),
-        createMaterialNode('pbr_output', 'out', { x: 360, y: 100 }),
+        createMaterialNode('material_constant', 'mc', { x: 0, y: 0 }, {
+          constantFields: [
+            createDefaultConstantField('f_albedo', 'albedo', 'color3'),
+            createDefaultConstantField('f_tex', 'albedo_texture', 'uint'),
+            createDefaultConstantField('f_rough', 'roughness', 'float'),
+            createDefaultConstantField('f_nws', 'world_n', 'float3'),
+            createDefaultConstantField('f_nts', 'tangent_n', 'float3'),
+          ],
+        }),
+        createMaterialNode('bindless_texture2d', 'tex_obj', { x: 140, y: 40 }),
+        createMaterialNode('sample_texture2d', 'samp', { x: 260, y: 40 }),
+        createMaterialNode('math_mul', 'f_mul', { x: 380, y: 40 }),
+        createMaterialNode('pbr_output', 'out', { x: 540, y: 100 }),
       ],
       edges: [
-        { id: 'e1', source: 'a_albedo', sourceHandle: 'out', target: 'f_mul', targetHandle: 'a' },
-        { id: 'e2', source: 'b_tex', sourceHandle: 'rgb', target: 'f_mul', targetHandle: 'b' },
+        { id: 'e0a', source: 'mc', sourceHandle: 'f_tex', target: 'tex_obj', targetHandle: 'index' },
+        { id: 'e0b', source: 'tex_obj', sourceHandle: 'tex', target: 'samp', targetHandle: 'tex' },
+        { id: 'e1', source: 'mc', sourceHandle: 'f_albedo', target: 'f_mul', targetHandle: 'a' },
+        { id: 'e2', source: 'samp', sourceHandle: 'rgb', target: 'f_mul', targetHandle: 'b' },
         { id: 'e3', source: 'f_mul', sourceHandle: 'out', target: 'out', targetHandle: 'albedo' },
-        { id: 'e4', source: 'c_rough', sourceHandle: 'out', target: 'out', targetHandle: 'roughness' },
-        { id: 'e5', source: 'd_nws', sourceHandle: 'out', target: 'out', targetHandle: 'normal_ws' },
-        { id: 'e6', source: 'e_nts', sourceHandle: 'out', target: 'out', targetHandle: 'normal_ts' },
+        { id: 'e4', source: 'mc', sourceHandle: 'f_rough', target: 'out', targetHandle: 'roughness' },
+        { id: 'e5', source: 'mc', sourceHandle: 'f_nws', target: 'out', targetHandle: 'normal_ws' },
+        { id: 'e6', source: 'mc', sourceHandle: 'f_nts', target: 'out', targetHandle: 'normal_ts' },
       ],
     };
 
@@ -243,7 +368,7 @@ describe('material graph compiler', () => {
     expect(res.ok).toBe(true);
     expect(res.diagnostics.some((d) => d.code === 'BOTH_NORMALS_CONNECTED')).toBe(true);
 
-    // a_albedo (12B @ 0), b_tex (4B @ 12), c_rough (4B @ 16), d_nws (12B @ 20), e_nts (12B @ 32) -> total 44B
+    // albedo (12B @ 0), albedo_texture (4B @ 12), roughness (4B @ 16), world_n (12B @ 20), tangent_n (12B @ 32) -> total 44B
     expect(res.constantLayout.map((f) => [f.name, f.offset, f.size])).toEqual([
       ['albedo', 0, 12],
       ['albedo_texture', 12, 4],
@@ -309,7 +434,7 @@ describe('material graph compiler', () => {
     expect(res.surfaceOnly).toContain('.zyx');
   });
 
-  it('reports missing/duplicate outputs and deduplicates/sanitizes identifiers', () => {
+  it('reports missing/duplicate outputs and deduplicates/sanitizes Material Constant identifiers', () => {
     expect(sanitizeIdentifier('123 My-Mat!', 'fallback')).toBe('m_123_my_mat');
     expect(sanitizeIdentifier('float', 'fallback')).toBe('float_param');
 
@@ -320,13 +445,17 @@ describe('material graph compiler', () => {
     const dupParamGraph: MaterialGraph = {
       materialName: 'Dup Mat',
       nodes: [
-        createMaterialNode('param_scalar', 's1', { x: 0, y: 0 }, { paramName: 'factor' }),
-        createMaterialNode('param_scalar', 's2', { x: 0, y: 80 }, { paramName: 'factor' }),
+        createMaterialNode('material_constant', 'mc', { x: 0, y: 0 }, {
+          constantFields: [
+            createDefaultConstantField('f1', 'factor', 'float'),
+            createDefaultConstantField('f2', 'factor', 'float'),
+          ],
+        }),
         createMaterialNode('pbr_output', 'out', { x: 200, y: 0 }),
       ],
       edges: [
-        { id: 'e1', source: 's1', sourceHandle: 'out', target: 'out', targetHandle: 'roughness' },
-        { id: 'e2', source: 's2', sourceHandle: 'out', target: 'out', targetHandle: 'metallic' },
+        { id: 'e1', source: 'mc', sourceHandle: 'f1', target: 'out', targetHandle: 'roughness' },
+        { id: 'e2', source: 'mc', sourceHandle: 'f2', target: 'out', targetHandle: 'metallic' },
       ],
     };
 

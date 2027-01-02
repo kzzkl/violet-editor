@@ -6,6 +6,7 @@ import {
 } from './compiler';
 import {
   canConnectSocketTypes,
+  constantFieldToSocketType,
   dimensionToNumericType,
   getNodeDefinition,
   getNodeInputs,
@@ -40,6 +41,12 @@ export type GlslUniformBinding =
       paramName: string;
       type: 'vec3';
       value: [number, number, number];
+    }
+  | {
+      uniformName: string;
+      paramName: string;
+      type: 'vec4';
+      value: [number, number, number, number];
     };
 
 export interface GlslCompileResult {
@@ -579,9 +586,19 @@ export function compileMaterialGraphToGlsl(graph: MaterialGraph): GlslCompileRes
 
   const orderedIds = topologicalSortSubset(reachable, validEdges);
 
-  // Build deterministic uniform bindings for parameter nodes.
+  const consumedHandles = new Map<string, Set<string>>();
+  for (const edge of validEdges) {
+    if (reachable.has(edge.source) && (reachable.has(edge.target) || edge.target === outputNode.id)) {
+      const set = consumedHandles.get(edge.source) ?? new Set<string>();
+      set.add(edge.sourceHandle);
+      consumedHandles.set(edge.source, set);
+    }
+  }
+
+  // Build deterministic uniform bindings ONLY for `material_constant` fields.
+  // Standalone value nodes compile as inline GLSL `const` expressions.
   const uniforms: GlslUniformBinding[] = [];
-  const uniformByNodeId = new Map<string, string>();
+  const uniformByFieldKey = new Map<string, string>();
   const usedParamNames = new Set<string>(['time']);
 
   const allocUniformName = (rawName: string | undefined, fallback: string): {
@@ -601,56 +618,53 @@ export function compileMaterialGraphToGlsl(graph: MaterialGraph): GlslCompileRes
 
   for (const nodeId of orderedIds) {
     const node = nodesById.get(nodeId)!;
-    switch (node.kind) {
-      case 'param_scalar': {
-        const { paramName, uniformName } = allocUniformName(node.params.paramName, 'scalar_param');
-        uniformByNodeId.set(nodeId, uniformName);
+    if (node.kind !== 'material_constant') continue;
+
+    const consumed = consumedHandles.get(nodeId);
+    for (const field of node.params.constantFields ?? []) {
+      if (!consumed?.has(field.id) || field.type === 'uint') continue;
+      const { paramName, uniformName } = allocUniformName(field.name, 'const_param');
+      uniformByFieldKey.set(`${nodeId}:${field.id}`, uniformName);
+      if (field.type === 'float') {
         uniforms.push({
           uniformName,
           paramName,
           type: 'float',
-          value: node.params.scalar ?? 0.5,
+          value: field.scalar ?? 0.5,
         });
-        break;
-      }
-      case 'param_vec2': {
-        const { paramName, uniformName } = allocUniformName(node.params.paramName, 'vec2_param');
-        uniformByNodeId.set(nodeId, uniformName);
-        const v2 = node.params.vec2 ?? [1.0, 1.0];
+      } else if (field.type === 'float2') {
+        const v2 = field.vec2 ?? [1.0, 1.0];
         uniforms.push({
           uniformName,
           paramName,
           type: 'vec2',
           value: [v2[0], v2[1]],
         });
-        break;
-      }
-      case 'param_vec3': {
-        const { paramName, uniformName } = allocUniformName(node.params.paramName, 'vec3_param');
-        uniformByNodeId.set(nodeId, uniformName);
-        const v3 = node.params.vec3 ?? [0.0, 0.0, 0.0];
+      } else if (field.type === 'float3') {
+        const v3 = field.vec3 ?? [0.0, 0.0, 0.0];
         uniforms.push({
           uniformName,
           paramName,
           type: 'vec3',
           value: [v3[0], v3[1], v3[2]],
         });
-        break;
-      }
-      case 'param_color3': {
-        const { paramName, uniformName } = allocUniformName(node.params.paramName, 'color_param');
-        uniformByNodeId.set(nodeId, uniformName);
-        const c3 = node.params.color3 ?? [1.0, 1.0, 1.0];
+      } else if (field.type === 'color3') {
+        const c3 = field.color3 ?? [1.0, 1.0, 1.0];
         uniforms.push({
           uniformName,
           paramName,
           type: 'vec3',
           value: [c3[0], c3[1], c3[2]],
         });
-        break;
+      } else if (field.type === 'float4') {
+        const v4 = field.vec4 ?? [0.0, 0.0, 0.0, 1.0];
+        uniforms.push({
+          uniformName,
+          paramName,
+          type: 'vec4',
+          value: [v4[0], v4[1], v4[2], v4[3]],
+        });
       }
-      default:
-        break;
     }
   }
 
@@ -663,15 +677,6 @@ export function compileMaterialGraphToGlsl(graph: MaterialGraph): GlslCompileRes
   );
   if (diagnostics.some((d) => d.severity === 'error')) {
     return buildGlslErrorResult(diagnostics);
-  }
-
-  const consumedHandles = new Map<string, Set<string>>();
-  for (const edge of validEdges) {
-    if (reachable.has(edge.source) && (reachable.has(edge.target) || edge.target === outputNode.id)) {
-      const set = consumedHandles.get(edge.source) ?? new Set<string>();
-      set.add(edge.sourceHandle);
-      consumedHandles.set(edge.source, set);
-    }
   }
 
   const bodyLines: string[] = [];
@@ -728,22 +733,70 @@ export function compileMaterialGraphToGlsl(graph: MaterialGraph): GlslCompileRes
     outputsByNode.set(nodeId, out);
 
     switch (node.kind) {
-      case 'param_scalar':
-        out.set('out', { expr: uniformByNodeId.get(nodeId)!, type: 'float' });
+      case 'material_constant': {
+        for (const field of node.params.constantFields ?? []) {
+          if (field.type === 'uint') {
+            out.set(field.id, {
+              expr: sanitizeIdentifier(field.name, 'uint_param'),
+              type: 'uint',
+              textureParamName: field.name,
+              textureFallback: field.fallbackColor,
+            });
+          } else {
+            const uName = uniformByFieldKey.get(`${nodeId}:${field.id}`);
+            if (!uName) continue;
+            out.set(field.id, {
+              expr: uName,
+              type: constantFieldToSocketType(field.type),
+            });
+          }
+        }
         break;
-      case 'param_vec2':
-        out.set('out', { expr: uniformByNodeId.get(nodeId)!, type: 'float2' });
+      }
+      case 'param_scalar': {
+        const v = allocVar(sanitizeIdentifier(node.params.paramName, 'scalar_const'));
+        bodyLines.push(`const float ${v} = ${formatFloat(node.params.scalar ?? 0.5)};`);
+        out.set('out', { expr: v, type: 'float' });
         break;
-      case 'param_vec3':
-      case 'param_color3':
-        out.set('out', { expr: uniformByNodeId.get(nodeId)!, type: 'float3' });
+      }
+      case 'param_vec2': {
+        const v = allocVar(sanitizeIdentifier(node.params.paramName, 'vec2_const'));
+        const v2 = node.params.vec2 ?? [1.0, 1.0];
+        bodyLines.push(`const vec2 ${v} = ${formatGlslVecLiteral([v2[0], v2[1]])};`);
+        out.set('out', { expr: v, type: 'float2' });
         break;
+      }
+      case 'param_vec3': {
+        const v = allocVar(sanitizeIdentifier(node.params.paramName, 'vec3_const'));
+        const v3 = node.params.vec3 ?? [0.0, 0.0, 0.0];
+        bodyLines.push(`const vec3 ${v} = ${formatGlslVecLiteral([v3[0], v3[1], v3[2]])};`);
+        out.set('out', { expr: v, type: 'float3' });
+        break;
+      }
+      case 'param_color3': {
+        const v = allocVar(sanitizeIdentifier(node.params.paramName, 'color_const'));
+        const c3 = node.params.color3 ?? [1.0, 1.0, 1.0];
+        bodyLines.push(`const vec3 ${v} = ${formatGlslVecLiteral([c3[0], c3[1], c3[2]])};`);
+        out.set('out', { expr: v, type: 'float3' });
+        break;
+      }
+      case 'param_uint': {
+        const raw = Number.isFinite(node.params.uintValue)
+          ? Math.max(0, Math.floor(node.params.uintValue!))
+          : 0;
+        out.set('out', {
+          expr: `${raw}u`,
+          type: 'uint',
+          textureParamName: node.params.paramName,
+        });
+        break;
+      }
       case 'param_texture2d': {
         const fallback: [number, number, number, number] = node.params.fallbackColor ?? [
           1.0, 1.0, 1.0, 1.0,
         ];
         out.set('tex', {
-          expr: sanitizeIdentifier(node.params.paramName, 'texture_param'),
+          expr: sanitizeIdentifier(node.params.paramName, 'inline_tex'),
           type: 'texture2d',
           textureParamName: node.params.paramName,
           textureFallback: fallback,
@@ -755,13 +808,25 @@ export function compileMaterialGraphToGlsl(graph: MaterialGraph): GlslCompileRes
           consumed.has('rgba') ||
           consumed.has('a');
         if (needsSample) {
-          const uvIn = getNumericInput(nodeId, 'uv', 'vUv', 'float2');
-          const uvExpr = castGlslExpression(uvIn.expr, uvIn.type, 'float2');
-          const sampleVar = emitProceduralSample(node.params.paramName, uvExpr, fallback);
+          const sampleVar = allocVar(sanitizeIdentifier(node.params.paramName, 'inline_tex'));
+          bodyLines.push(`const vec4 ${sampleVar} = ${formatGlslVecLiteral(fallback)};`);
           out.set('rgba', { expr: sampleVar, type: 'float4' });
           out.set('rgb', { expr: `${sampleVar}.rgb`, type: 'float3' });
           out.set('a', { expr: `${sampleVar}.a`, type: 'float' });
         }
+        break;
+      }
+      case 'bindless_texture2d': {
+        const idxIn = getInput(nodeId, 'index');
+        const fallback: [number, number, number, number] = node.params.fallbackColor ?? [
+          1.0, 1.0, 1.0, 1.0,
+        ];
+        out.set('tex', {
+          expr: idxIn && idxIn.type === 'uint' ? idxIn.expr : '0u',
+          type: 'texture2d',
+          textureParamName: idxIn?.textureParamName,
+          textureFallback: fallback,
+        });
         break;
       }
       case 'sample_texture2d': {

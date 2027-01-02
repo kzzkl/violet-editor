@@ -1,6 +1,8 @@
 import { CATEGORY_META, NODE_CATALOG, type NodeDefinition } from '@/material/nodeRegistry';
 
-const INSERTABLE_NODES: NodeDefinition[] = NODE_CATALOG.filter((d) => d.kind !== 'pbr_output');
+const INSERTABLE_NODES: NodeDefinition[] = NODE_CATALOG.filter(
+  (d) => d.kind !== 'pbr_output' && d.kind !== 'param_texture2d',
+);
 
 /**
  * Simple subsequence + prefix fuzzy matcher. Returns a positive score on match,

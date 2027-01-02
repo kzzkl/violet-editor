@@ -47,6 +47,8 @@ import {
 } from '@/material/serialization';
 import type {
   CodegenMode,
+  MaterialConstantField,
+  MaterialConstantFieldType,
   MaterialNodeKind,
   MaterialNodeParams,
 } from '@/material/types';
@@ -271,15 +273,66 @@ export const MaterialEditorPanel: React.FC = () => {
     dispatch({ type: 'DISCONNECT_INPUT', nodeId, handleId });
   }, []);
 
+  const handleAddConstantField = useCallback(
+    (nodeId: string, fieldType?: MaterialConstantFieldType) => {
+      dispatch({ type: 'ADD_CONSTANT_FIELD', nodeId, fieldType });
+    },
+    [],
+  );
+
+  const handleUpdateConstantField = useCallback(
+    (nodeId: string, fieldId: string, patch: Partial<MaterialConstantField>) => {
+      dispatch({ type: 'UPDATE_CONSTANT_FIELD', nodeId, fieldId, patch });
+    },
+    [],
+  );
+
+  const handleRemoveConstantField = useCallback((nodeId: string, fieldId: string) => {
+    dispatch({ type: 'REMOVE_CONSTANT_FIELD', nodeId, fieldId });
+  }, []);
+
+  const handleReorderConstantField = useCallback(
+    (nodeId: string, fromIndex: number, toIndex: number) => {
+      dispatch({ type: 'REORDER_CONSTANT_FIELD', nodeId, fromIndex, toIndex });
+    },
+    [],
+  );
+
+  const connectedOutputKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const edge of edges) {
+      if (edge.sourceHandle) {
+        set.add(`${edge.source}:${edge.sourceHandle}`);
+      }
+    }
+    return set;
+  }, [edges]);
+
   const nodeContextValue = useMemo<MaterialNodeContextValue>(
     () => ({
       prunedNodeIds,
       errorNodeIds,
+      connectedOutputKeys,
       onUpdateParams: handleUpdateParams,
       onDeleteNode: handleDeleteNode,
       onDisconnectInput: handleDisconnectInput,
+      onAddConstantField: handleAddConstantField,
+      onUpdateConstantField: handleUpdateConstantField,
+      onRemoveConstantField: handleRemoveConstantField,
+      onReorderConstantField: handleReorderConstantField,
     }),
-    [prunedNodeIds, errorNodeIds, handleUpdateParams, handleDeleteNode, handleDisconnectInput],
+    [
+      prunedNodeIds,
+      errorNodeIds,
+      connectedOutputKeys,
+      handleUpdateParams,
+      handleDeleteNode,
+      handleDisconnectInput,
+      handleAddConstantField,
+      handleUpdateConstantField,
+      handleRemoveConstantField,
+      handleReorderConstantField,
+    ],
   );
 
   const handleNodesChange = useCallback((changes: NodeChange<MaterialFlowNodeType>[]) => {
@@ -902,6 +955,7 @@ export const MaterialEditorPanel: React.FC = () => {
               edgesFocusable
               elevateEdgesOnSelect
               reconnectRadius={12}
+              connectionRadius={26}
               fitView
               colorMode="dark"
               deleteKeyCode={['Backspace', 'Delete']}
@@ -925,7 +979,7 @@ export const MaterialEditorPanel: React.FC = () => {
           )}
 
           <div className="pointer-events-none absolute bottom-2 left-12 px-2 py-0.5 rounded bg-[#17171d]/85 border border-zinc-800/90 text-[10px] text-zinc-400">
-            Add node: Right-click / Space · Undo/Redo: Ctrl+Z / Ctrl+Shift+Z · Disconnect: drag off / double-click
+            Expose constant: drag wire to "+" · Add node: Right-click / Space · Disconnect: drag off / double-click
           </div>
         </div>
 

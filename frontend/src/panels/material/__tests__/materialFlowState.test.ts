@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { MATERIAL_CONSTANT_ADD_HANDLE } from '@/material/nodeRegistry';
 import { getMaterialPreset } from '@/material/presets';
 import {
   createInitialMaterialEditorState,
+  isValidMaterialConnection,
   materialEditorReducer,
 } from '@/panels/material/materialFlowState';
 import { filterNodeDefinitions, fuzzyScore } from '@/panels/material/nodeSearch';
@@ -16,15 +18,15 @@ describe('materialFlowState reducer', () => {
       changes: [
         {
           type: 'dimensions',
-          id: 'n_roughness',
-          dimensions: { width: 210, height: 112 },
+          id: 'n_constants',
+          dimensions: { width: 264, height: 420 },
           resizing: false,
         },
       ],
     });
 
-    const measuredBeforeDrag = state.nodes.find((n) => n.id === 'n_roughness')?.measured;
-    expect(measuredBeforeDrag).toEqual({ width: 210, height: 112 });
+    const measuredBeforeDrag = state.nodes.find((n) => n.id === 'n_constants')?.measured;
+    expect(measuredBeforeDrag).toEqual({ width: 264, height: 420 });
 
     const compileBeforeDrag = state.compileResult;
 
@@ -34,28 +36,32 @@ describe('materialFlowState reducer', () => {
       changes: [
         {
           type: 'position',
-          id: 'n_roughness',
-          position: { x: 420, y: 260 },
+          id: 'n_constants',
+          position: { x: 120, y: 160 },
           dragging: true,
         },
       ],
     });
 
-    const nodeAfterDrag = state.nodes.find((n) => n.id === 'n_roughness');
-    expect(nodeAfterDrag?.position).toEqual({ x: 420, y: 260 });
-    expect(nodeAfterDrag?.measured).toEqual({ width: 210, height: 112 });
+    const nodeAfterDrag = state.nodes.find((n) => n.id === 'n_constants');
+    expect(nodeAfterDrag?.position).toEqual({ x: 120, y: 160 });
+    expect(nodeAfterDrag?.measured).toEqual({ width: 264, height: 420 });
     expect(state.compileResult).toBe(compileBeforeDrag);
 
-    // Simulate scrubbing a numeric parameter slider: measured must still stay intact.
+    // Simulate scrubbing a numeric constant field slider: measured must still stay intact.
     state = materialEditorReducer(state, {
-      type: 'UPDATE_PARAMS',
-      nodeId: 'n_roughness',
+      type: 'UPDATE_CONSTANT_FIELD',
+      nodeId: 'n_constants',
+      fieldId: 'f_roughness',
       patch: { scalar: 0.72 },
     });
 
-    const nodeAfterParam = state.nodes.find((n) => n.id === 'n_roughness');
-    expect(nodeAfterParam?.data.params.scalar).toBe(0.72);
-    expect(nodeAfterParam?.measured).toEqual({ width: 210, height: 112 });
+    const nodeAfterParam = state.nodes.find((n) => n.id === 'n_constants');
+    const roughField = nodeAfterParam?.data.params.constantFields?.find(
+      (f) => f.id === 'f_roughness',
+    );
+    expect(roughField?.scalar).toBe(0.72);
+    expect(nodeAfterParam?.measured).toEqual({ width: 264, height: 420 });
     expect(state.compileResult.cppHeader).toContain('0.72f');
   });
 
@@ -80,19 +86,19 @@ describe('materialFlowState reducer', () => {
       changes: [{ type: 'remove', id: 'e_roughness_out' }],
     });
     expect(state.edges).toHaveLength(initialEdgeCount - 1);
-    expect(state.compileResult.prunedNodeIds).toContain('n_roughness');
+    expect(state.compileResult.constantLayout.some((f) => f.name === 'roughness')).toBe(false);
 
     // 3. Re-connect edge and then disconnect via DISCONNECT_INPUT (right-click input handle).
     state = materialEditorReducer(state, {
       type: 'CONNECT',
       connection: {
-        source: 'n_roughness',
-        sourceHandle: 'out',
+        source: 'n_constants',
+        sourceHandle: 'f_roughness',
         target: 'n_output',
         targetHandle: 'roughness',
       },
     });
-    expect(state.compileResult.prunedNodeIds).not.toContain('n_roughness');
+    expect(state.compileResult.constantLayout.some((f) => f.name === 'roughness')).toBe(true);
 
     state = materialEditorReducer(state, {
       type: 'DISCONNECT_INPUT',
@@ -109,8 +115,8 @@ describe('materialFlowState reducer', () => {
       type: 'RECONNECT',
       oldEdge: metallicEdge,
       newConnection: {
-        source: 'n_metallic',
-        sourceHandle: 'out',
+        source: 'n_constants',
+        sourceHandle: 'f_metallic',
         target: 'n_output',
         targetHandle: 'roughness',
       },
@@ -119,7 +125,8 @@ describe('materialFlowState reducer', () => {
     expect(
       state.edges.some(
         (e) =>
-          e.source === 'n_metallic' &&
+          e.source === 'n_constants' &&
+          e.sourceHandle === 'f_metallic' &&
           e.target === 'n_output' &&
           e.targetHandle === 'roughness',
       ),
@@ -127,34 +134,169 @@ describe('materialFlowState reducer', () => {
 
     // 5. Disconnect via REMOVE_EDGE (drag-off / double-click / right-click on edge).
     const reconnected = state.edges.find(
-      (e) => e.source === 'n_metallic' && e.targetHandle === 'roughness',
+      (e) => e.source === 'n_constants' && e.targetHandle === 'roughness',
     )!;
     state = materialEditorReducer(state, { type: 'REMOVE_EDGE', edgeId: reconnected.id });
     expect(state.edges.some((e) => e.id === reconnected.id)).toBe(false);
   });
 
-  it('prevents deleting the master PBR Surface Output node', () => {
+  it('promotes wires connected to Material Constant "+" socket into typed constant fields, with rename/reorder/type-change/undo', () => {
+    let state = createInitialMaterialEditorState();
+    const initialFieldCount =
+      state.nodes.find((n) => n.id === 'n_constants')!.data.params.constantFields!.length;
+
+    // "+" socket accepts both numeric and texture2d targets.
+    expect(
+      isValidMaterialConnection(
+        {
+          source: 'n_constants',
+          sourceHandle: MATERIAL_CONSTANT_ADD_HANDLE,
+          target: 'n_output',
+          targetHandle: 'opacity',
+        },
+        state.nodes,
+      ),
+    ).toBe(true);
+
+    // Connect PBR Output.opacity -> Material Constant "+" -> creates float `opacity` field & wires it.
+    state = materialEditorReducer(state, {
+      type: 'CONNECT',
+      connection: {
+        source: 'n_constants',
+        sourceHandle: MATERIAL_CONSTANT_ADD_HANDLE,
+        target: 'n_output',
+        targetHandle: 'opacity',
+      },
+    });
+
+    const fieldsAfterOpacity = state.nodes.find((n) => n.id === 'n_constants')!.data.params
+      .constantFields!;
+    expect(fieldsAfterOpacity).toHaveLength(initialFieldCount + 1);
+    const opacityField = fieldsAfterOpacity[fieldsAfterOpacity.length - 1];
+    expect(opacityField.name).toBe('opacity');
+    expect(opacityField.type).toBe('float');
+    expect(opacityField.scalar).toBe(1.0);
+    expect(state.compileResult.fullHlsli).toContain('float opacity;');
+    expect(state.compileResult.surfaceOnly).toContain('surface.opacity = opacity;');
+
+    // Rename the variable inline -> updates HLSL & C++ identifiers immediately.
+    state = materialEditorReducer(state, {
+      type: 'UPDATE_CONSTANT_FIELD',
+      nodeId: 'n_constants',
+      fieldId: opacityField.id,
+      patch: { name: 'alpha_mask_value' },
+    });
+    expect(state.compileResult.fullHlsli).toContain('float alpha_mask_value;');
+    expect(state.compileResult.cppHeader).toContain('void set_alpha_mask_value(float value)');
+
+    // Reorder fields (move `albedo_texture` before `albedo`) -> updates HLSL struct byte offsets.
+    const orderBefore = state.compileResult.constantLayout.map((f) => f.name);
+    expect(orderBefore[0]).toBe('albedo');
+    expect(orderBefore[1]).toBe('albedo_texture');
+    state = materialEditorReducer(state, {
+      type: 'REORDER_CONSTANT_FIELD',
+      nodeId: 'n_constants',
+      fromIndex: 1,
+      toIndex: 0,
+    });
+    const orderAfter = state.compileResult.constantLayout.map((f) => f.name);
+    expect(orderAfter[0]).toBe('albedo_texture');
+    expect(orderAfter[1]).toBe('albedo');
+
+    // Changing a numeric field's type to `uint` drops now-incompatible float outgoing edges.
+    state = materialEditorReducer(state, {
+      type: 'UPDATE_CONSTANT_FIELD',
+      nodeId: 'n_constants',
+      fieldId: opacityField.id,
+      patch: { type: 'uint' },
+    });
+    expect(
+      state.edges.some((e) => e.source === 'n_constants' && e.sourceHandle === opacityField.id),
+    ).toBe(false);
+
+    // Undo reverts type change, reorder, rename, and drag-to-add cleanly.
+    state = materialEditorReducer(state, { type: 'UNDO' });
+    state = materialEditorReducer(state, { type: 'UNDO' });
+    state = materialEditorReducer(state, { type: 'UNDO' });
+    state = materialEditorReducer(state, { type: 'UNDO' });
+    expect(
+      state.nodes.find((n) => n.id === 'n_constants')!.data.params.constantFields,
+    ).toHaveLength(initialFieldCount);
+    expect(state.edges.some((e) => e.target === 'n_output' && e.targetHandle === 'opacity')).toBe(
+      false,
+    );
+  });
+
+  it('connects Sample Texture2D.tex directly to a newly created uint field when dropped on Material Constant "+"', () => {
+    let state = createInitialMaterialEditorState();
+    state = materialEditorReducer(state, {
+      type: 'ADD_NODE',
+      kind: 'sample_texture2d',
+      position: { x: 640, y: 600 },
+    });
+    const sampleNode = state.nodes[state.nodes.length - 1];
+    const fieldCountBefore =
+      state.nodes.find((n) => n.id === 'n_constants')!.data.params.constantFields!.length;
+    const nodeCountBefore = state.nodes.length;
+
+    // Connect Sample Texture2D.tex (`texture2d`) to Material Constant "+" -> creates uint field and wires directly!
+    state = materialEditorReducer(state, {
+      type: 'CONNECT',
+      connection: {
+        source: 'n_constants',
+        sourceHandle: MATERIAL_CONSTANT_ADD_HANDLE,
+        target: sampleNode.id,
+        targetHandle: 'tex',
+      },
+    });
+
+    const fieldsAfter = state.nodes.find((n) => n.id === 'n_constants')!.data.params.constantFields!;
+    expect(fieldsAfter).toHaveLength(fieldCountBefore + 1);
+    const createdField = fieldsAfter[fieldsAfter.length - 1];
+    expect(createdField.type).toBe('uint');
+
+    // No extra bridge node is needed; Material Constant uint connects directly to Sample Texture2D.tex.
+    expect(state.nodes).toHaveLength(nodeCountBefore);
+    expect(
+      state.edges.some(
+        (e) =>
+          e.source === 'n_constants' &&
+          e.sourceHandle === createdField.id &&
+          e.target === sampleNode.id &&
+          e.targetHandle === 'tex',
+      ),
+    ).toBe(true);
+    expect(state.compileResult.ok).toBe(true);
+  });
+
+  it('prevents deleting the master PBR Surface Output node and sole Material Constant node', () => {
     let state = createInitialMaterialEditorState();
     state = materialEditorReducer(state, {
       type: 'NODES_CHANGE',
-      changes: [{ type: 'remove', id: 'n_output' }],
+      changes: [
+        { type: 'remove', id: 'n_output' },
+        { type: 'remove', id: 'n_constants' },
+      ],
     });
     expect(state.nodes.some((n) => n.id === 'n_output')).toBe(true);
+    expect(state.nodes.some((n) => n.id === 'n_constants')).toBe(true);
 
     state = materialEditorReducer(state, { type: 'DELETE_NODE', nodeId: 'n_output' });
+    state = materialEditorReducer(state, { type: 'DELETE_NODE', nodeId: 'n_constants' });
     expect(state.nodes.some((n) => n.id === 'n_output')).toBe(true);
+    expect(state.nodes.some((n) => n.id === 'n_constants')).toBe(true);
   });
 
   it('supports Undo/Redo across edits while preserving ReactFlow v12 measured dimensions (P-008)', () => {
     let state = createInitialMaterialEditorState();
 
-    // Measure roughness node dimensions.
+    // Measure Fresnel node dimensions.
     state = materialEditorReducer(state, {
       type: 'NODES_CHANGE',
       changes: [
         {
           type: 'dimensions',
-          id: 'n_roughness',
+          id: 'n_fresnel',
           dimensions: { width: 214, height: 118 },
           resizing: false,
         },
@@ -165,47 +307,47 @@ describe('materialFlowState reducer', () => {
     // Edit parameter -> pushes 1 history entry.
     state = materialEditorReducer(state, {
       type: 'UPDATE_PARAMS',
-      nodeId: 'n_roughness',
-      patch: { scalar: 0.88 },
+      nodeId: 'n_fresnel',
+      patch: { power: 6.5 },
     });
     expect(state.past).toHaveLength(1);
     expect(state.future).toHaveLength(0);
 
-    // Undo restores previous scalar AND keeps `measured` intact.
+    // Undo restores previous power AND keeps `measured` intact.
     state = materialEditorReducer(state, { type: 'UNDO' });
-    const undoneNode = state.nodes.find((n) => n.id === 'n_roughness');
-    expect(undoneNode?.data.params.scalar).toBe(0.35);
+    const undoneNode = state.nodes.find((n) => n.id === 'n_fresnel');
+    expect(undoneNode?.data.params.power).toBe(4.0);
     expect(undoneNode?.measured).toEqual({ width: 214, height: 118 });
     expect(state.past).toHaveLength(0);
     expect(state.future).toHaveLength(1);
 
-    // Redo re-applies 0.88 AND keeps `measured` intact.
+    // Redo re-applies 6.5 AND keeps `measured` intact.
     state = materialEditorReducer(state, { type: 'REDO' });
-    const redoneNode = state.nodes.find((n) => n.id === 'n_roughness');
-    expect(redoneNode?.data.params.scalar).toBe(0.88);
+    const redoneNode = state.nodes.find((n) => n.id === 'n_fresnel');
+    expect(redoneNode?.data.params.power).toBe(6.5);
     expect(redoneNode?.measured).toEqual({ width: 214, height: 118 });
 
     // Deleting a measured node and undoing resurrects it with its recorded `measured` intact.
-    state = materialEditorReducer(state, { type: 'DELETE_NODE', nodeId: 'n_roughness' });
-    expect(state.nodes.some((n) => n.id === 'n_roughness')).toBe(false);
+    state = materialEditorReducer(state, { type: 'DELETE_NODE', nodeId: 'n_fresnel' });
+    expect(state.nodes.some((n) => n.id === 'n_fresnel')).toBe(false);
 
     state = materialEditorReducer(state, { type: 'UNDO' });
-    const resurrected = state.nodes.find((n) => n.id === 'n_roughness');
+    const resurrected = state.nodes.find((n) => n.id === 'n_fresnel');
     expect(resurrected).toBeDefined();
     expect(resurrected?.measured).toEqual({ width: 214, height: 118 });
-    expect(state.edges.some((e) => e.id === 'e_roughness_out')).toBe(true);
+    expect(state.edges.some((e) => e.id === 'e_emissive_f')).toBe(true);
   });
 
   it('coalesces continuous drag moves into a single undoable step and preserves measured dimensions', () => {
     let state = createInitialMaterialEditorState();
-    const startPos = { ...state.nodes.find((n) => n.id === 'n_roughness')!.position };
+    const startPos = { ...state.nodes.find((n) => n.id === 'n_fresnel')!.position };
 
     state = materialEditorReducer(state, {
       type: 'NODES_CHANGE',
       changes: [
         {
           type: 'dimensions',
-          id: 'n_roughness',
+          id: 'n_fresnel',
           dimensions: { width: 210, height: 112 },
           resizing: false,
         },
@@ -214,13 +356,13 @@ describe('materialFlowState reducer', () => {
 
     // Simulate 3 continuous drag frames (`dragging: true`).
     for (const pos of [
-      { x: 360, y: 240 },
-      { x: 400, y: 260 },
-      { x: 460, y: 310 },
+      { x: 360, y: 540 },
+      { x: 400, y: 560 },
+      { x: 460, y: 610 },
     ]) {
       state = materialEditorReducer(state, {
         type: 'NODES_CHANGE',
-        changes: [{ type: 'position', id: 'n_roughness', position: pos, dragging: true }],
+        changes: [{ type: 'position', id: 'n_fresnel', position: pos, dragging: true }],
       });
     }
     // Mid-drag must not spam history.
@@ -230,33 +372,33 @@ describe('materialFlowState reducer', () => {
     // Drag release (`dragging: false`) commits exactly 1 undo step.
     state = materialEditorReducer(state, {
       type: 'NODES_CHANGE',
-      changes: [{ type: 'position', id: 'n_roughness', dragging: false }],
+      changes: [{ type: 'position', id: 'n_fresnel', dragging: false }],
     });
     expect(state.past).toHaveLength(1);
     expect(state.dragSnapshot).toBeNull();
-    expect(state.nodes.find((n) => n.id === 'n_roughness')?.position).toEqual({ x: 460, y: 310 });
+    expect(state.nodes.find((n) => n.id === 'n_fresnel')?.position).toEqual({ x: 460, y: 610 });
 
     // Undo jumps all the way back to pre-drag position in 1 step and preserves measured.
     state = materialEditorReducer(state, { type: 'UNDO' });
-    const afterUndo = state.nodes.find((n) => n.id === 'n_roughness');
+    const afterUndo = state.nodes.find((n) => n.id === 'n_fresnel');
     expect(afterUndo?.position).toEqual(startPos);
     expect(afterUndo?.measured).toEqual({ width: 210, height: 112 });
 
     // Redo returns to final drag position and preserves measured.
     state = materialEditorReducer(state, { type: 'REDO' });
-    const afterRedo = state.nodes.find((n) => n.id === 'n_roughness');
-    expect(afterRedo?.position).toEqual({ x: 460, y: 310 });
+    const afterRedo = state.nodes.find((n) => n.id === 'n_fresnel');
+    expect(afterRedo?.position).toEqual({ x: 460, y: 610 });
     expect(afterRedo?.measured).toEqual({ width: 210, height: 112 });
 
     // A click with no movement (`dragging: true` -> `dragging: false` at same position) pushes no history.
     const pastLenBeforeNoop = state.past.length;
     state = materialEditorReducer(state, {
       type: 'NODES_CHANGE',
-      changes: [{ type: 'position', id: 'n_roughness', position: { x: 460, y: 310 }, dragging: true }],
+      changes: [{ type: 'position', id: 'n_fresnel', position: { x: 460, y: 610 }, dragging: true }],
     });
     state = materialEditorReducer(state, {
       type: 'NODES_CHANGE',
-      changes: [{ type: 'position', id: 'n_roughness', dragging: false }],
+      changes: [{ type: 'position', id: 'n_fresnel', dragging: false }],
     });
     expect(state.past).toHaveLength(pastLenBeforeNoop);
   });
@@ -296,7 +438,7 @@ describe('materialFlowState reducer', () => {
     // SELECT_ONLY_EDGE clears node selection and selects only the requested wire without churning compileResult.
     state = materialEditorReducer(state, {
       type: 'NODES_CHANGE',
-      changes: [{ type: 'select', id: 'n_roughness', selected: true }],
+      changes: [{ type: 'select', id: 'n_fresnel', selected: true }],
     });
     const compileBeforeSelect = state.compileResult;
     state = materialEditorReducer(state, {

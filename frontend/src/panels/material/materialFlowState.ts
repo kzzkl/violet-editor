@@ -7,22 +7,28 @@ import {
   type Node,
   type NodeChange,
 } from '@xyflow/react';
-import { compileMaterialGraph } from '@/material/compiler';
+import { compileMaterialGraph, sanitizeIdentifier } from '@/material/compiler';
 import { createDefaultMaterialGraph } from '@/material/defaultGraph';
 import {
+  MATERIAL_CONSTANT_ADD_HANDLE,
   SOCKET_COLORS,
   canConnectSocketTypes,
+  constantFieldToSocketType,
+  createDefaultConstantField,
   createMaterialNode,
   getNodeInputs,
   getNodeOutputs,
 } from '@/material/nodeRegistry';
 import type {
   CompileResult,
+  MaterialConstantField,
+  MaterialConstantFieldType,
   MaterialEdge,
   MaterialGraph,
   MaterialNode,
   MaterialNodeKind,
   MaterialNodeParams,
+  SocketDef,
 } from '@/material/types';
 
 export interface MaterialFlowNodeData extends Record<string, unknown> {
@@ -61,6 +67,19 @@ export type MaterialEditorAction =
   | { type: 'SELECT_ONLY_EDGE'; edgeId: string }
   | { type: 'UPDATE_PARAMS'; nodeId: string; patch: Partial<MaterialNodeParams> }
   | {
+      type: 'ADD_CONSTANT_FIELD';
+      nodeId: string;
+      fieldType?: MaterialConstantFieldType;
+    }
+  | {
+      type: 'UPDATE_CONSTANT_FIELD';
+      nodeId: string;
+      fieldId: string;
+      patch: Partial<MaterialConstantField>;
+    }
+  | { type: 'REMOVE_CONSTANT_FIELD'; nodeId: string; fieldId: string }
+  | { type: 'REORDER_CONSTANT_FIELD'; nodeId: string; fromIndex: number; toIndex: number }
+  | {
       type: 'ADD_NODE';
       kind: MaterialNodeKind;
       position?: { x: number; y: number };
@@ -78,6 +97,30 @@ export type MaterialEditorAction =
   | { type: 'REDO' };
 
 const MAX_HISTORY_ENTRIES = 60;
+
+function cloneConstantField(field: MaterialConstantField): MaterialConstantField {
+  return {
+    id: field.id,
+    name: field.name,
+    type: field.type,
+    ...(field.scalar !== undefined ? { scalar: field.scalar } : {}),
+    ...(field.uintValue !== undefined ? { uintValue: field.uintValue } : {}),
+    ...(field.vec2 ? { vec2: [field.vec2[0], field.vec2[1]] } : {}),
+    ...(field.vec3 ? { vec3: [field.vec3[0], field.vec3[1], field.vec3[2]] } : {}),
+    ...(field.vec4 ? { vec4: [field.vec4[0], field.vec4[1], field.vec4[2], field.vec4[3]] } : {}),
+    ...(field.color3 ? { color3: [field.color3[0], field.color3[1], field.color3[2]] } : {}),
+    ...(field.fallbackColor
+      ? {
+          fallbackColor: [
+            field.fallbackColor[0],
+            field.fallbackColor[1],
+            field.fallbackColor[2],
+            field.fallbackColor[3],
+          ],
+        }
+      : {}),
+  };
+}
 
 function cloneParams(params: MaterialNodeParams): MaterialNodeParams {
   return {
@@ -97,6 +140,9 @@ function cloneParams(params: MaterialNodeParams): MaterialNodeParams {
       : {}),
     ...(params.customInputs
       ? { customInputs: params.customInputs.map((pin) => ({ ...pin })) }
+      : {}),
+    ...(params.constantFields
+      ? { constantFields: params.constantFields.map(cloneConstantField) }
       : {}),
   };
 }
@@ -328,11 +374,197 @@ export function isValidMaterialConnection(
   const dstNode = nodes.find((n) => n.id === conn.target);
   if (!srcNode || !dstNode) return false;
 
-  const srcSocket = getNodeOutputs(srcNode.data).find((s) => s.id === conn.sourceHandle);
   const dstSocket = getNodeInputs(dstNode.data).find((s) => s.id === conn.targetHandle);
-  if (!srcSocket || !dstSocket) return false;
+  if (!dstSocket) return false;
+
+  // ComfyUI-style dynamic "+" socket on Material Constant accepts ANY target socket type
+  // and promotes it into a matching constant field on drop.
+  if (
+    srcNode.data.kind === 'material_constant' &&
+    conn.sourceHandle === MATERIAL_CONSTANT_ADD_HANDLE
+  ) {
+    return true;
+  }
+
+  const srcSocket = getNodeOutputs(srcNode.data).find((s) => s.id === conn.sourceHandle);
+  if (!srcSocket) return false;
 
   return canConnectSocketTypes(srcSocket.type, dstSocket.type);
+}
+
+function makeUniqueFieldIdentity(
+  existingFields: readonly MaterialConstantField[],
+  baseName: string,
+): { id: string; name: string } {
+  const usedNames = new Set(existingFields.map((f) => sanitizeIdentifier(f.name, 'param')));
+  const usedIds = new Set(existingFields.map((f) => f.id));
+
+  const cleanBase = sanitizeIdentifier(baseName, 'param');
+  let name = cleanBase;
+  let suffix = 2;
+  while (usedNames.has(name)) {
+    name = `${cleanBase}_${suffix}`;
+    suffix += 1;
+  }
+
+  let id = `f_${name}`;
+  let idSuffix = 2;
+  while (usedIds.has(id)) {
+    id = `f_${name}_${idSuffix}`;
+    idSuffix += 1;
+  }
+
+  return { id, name };
+}
+
+function inferConstantFieldForTarget(
+  existingFields: readonly MaterialConstantField[],
+  dstNode: MaterialFlowNodeType,
+  dstSocket: SocketDef,
+): MaterialConstantField {
+  let fieldType: MaterialConstantFieldType;
+  if (dstSocket.type === 'uint' || dstSocket.type === 'texture2d') {
+    fieldType = 'uint';
+  } else if (
+    dstSocket.type === 'float3' &&
+    /albedo|color|tint|emissive/i.test(`${dstSocket.id} ${dstSocket.label}`)
+  ) {
+    fieldType = 'color3';
+  } else {
+    fieldType = dstSocket.type;
+  }
+
+  const rawBase =
+    dstSocket.type === 'texture2d' || dstNode.data.kind === 'bindless_texture2d'
+      ? 'texture'
+      : dstSocket.type === 'uint'
+        ? dstSocket.id || 'uint_param'
+        : dstSocket.id.length <= 2
+          ? `${dstNode.data.kind.replace(/^(math|util)_/, '')}_${dstSocket.id}`
+          : dstSocket.id;
+
+  const { id, name } = makeUniqueFieldIdentity(existingFields, rawBase);
+  const overrides: Partial<MaterialConstantField> = {};
+
+  if (fieldType === 'float' && typeof dstSocket.defaultValue === 'number') {
+    overrides.scalar = dstSocket.defaultValue;
+  } else if (fieldType === 'uint') {
+    overrides.uintValue =
+      typeof dstSocket.defaultValue === 'number' ? Math.max(0, Math.floor(dstSocket.defaultValue)) : 0;
+  } else if (
+    fieldType === 'float2' &&
+    Array.isArray(dstSocket.defaultValue) &&
+    dstSocket.defaultValue.length === 2
+  ) {
+    overrides.vec2 = [dstSocket.defaultValue[0], dstSocket.defaultValue[1]];
+  } else if (
+    fieldType === 'float3' &&
+    Array.isArray(dstSocket.defaultValue) &&
+    dstSocket.defaultValue.length === 3
+  ) {
+    overrides.vec3 = [
+      dstSocket.defaultValue[0],
+      dstSocket.defaultValue[1],
+      dstSocket.defaultValue[2],
+    ];
+  } else if (
+    fieldType === 'color3' &&
+    Array.isArray(dstSocket.defaultValue) &&
+    dstSocket.defaultValue.length === 3
+  ) {
+    overrides.color3 = [
+      dstSocket.defaultValue[0],
+      dstSocket.defaultValue[1],
+      dstSocket.defaultValue[2],
+    ];
+  } else if (
+    fieldType === 'float4' &&
+    Array.isArray(dstSocket.defaultValue) &&
+    dstSocket.defaultValue.length === 4
+  ) {
+    overrides.vec4 = [
+      dstSocket.defaultValue[0],
+      dstSocket.defaultValue[1],
+      dstSocket.defaultValue[2],
+      dstSocket.defaultValue[3],
+    ];
+  }
+
+  return createDefaultConstantField(id, name, fieldType, overrides);
+}
+
+function promoteConnectionFromMaterialConstant(
+  state: MaterialEditorState,
+  conn: Connection,
+  replaceOldEdgeId?: string,
+): MaterialEditorState | null {
+  if (!conn.source || !conn.target || !conn.sourceHandle || !conn.targetHandle) return null;
+  const srcNode = state.nodes.find((n) => n.id === conn.source);
+  const dstNode = state.nodes.find((n) => n.id === conn.target);
+  if (
+    !srcNode ||
+    !dstNode ||
+    srcNode.data.kind !== 'material_constant' ||
+    conn.sourceHandle !== MATERIAL_CONSTANT_ADD_HANDLE
+  ) {
+    return null;
+  }
+
+  const dstSocket = getNodeInputs(dstNode.data).find((s) => s.id === conn.targetHandle);
+  if (!dstSocket) return null;
+
+  const existingFields = srcNode.data.params.constantFields ?? [];
+  const newField = inferConstantFieldForTarget(existingFields, dstNode, dstSocket);
+
+  const nextNodes = state.nodes.map((node) =>
+    node.id === srcNode.id
+      ? {
+          ...node,
+          data: {
+            ...node.data,
+            params: cloneParams({
+              ...node.data.params,
+              constantFields: [...existingFields, newField],
+            }),
+          },
+        }
+      : node,
+  );
+
+  const baseEdges = state.edges.filter(
+    (e) =>
+      (replaceOldEdgeId ? e.id !== replaceOldEdgeId : true) &&
+      !(e.target === dstNode.id && e.targetHandle === dstSocket.id),
+  );
+
+  const edgeId = `e_${srcNode.id}_${newField.id}_${dstNode.id}_${dstSocket.id}`;
+  const nextEdge = buildFlowEdge(
+    edgeId,
+    srcNode.id,
+    newField.id,
+    dstNode.id,
+    dstSocket.id,
+    nextNodes,
+  );
+  const nextEdges = [...baseEdges.filter((e) => e.id !== edgeId), nextEdge];
+  return {
+    ...state,
+    nodes: nextNodes,
+    edges: nextEdges,
+    compileResult: recompile(state.materialName, nextNodes, nextEdges),
+    past: pushPast(state.past, takeSnapshot(state)),
+    future: [],
+    dragSnapshot: null,
+  };
+}
+
+function isProtectedNode(node: MaterialFlowNodeType, allNodes: readonly MaterialFlowNodeType[]): boolean {
+  if (node.data.kind === 'pbr_output') return true;
+  if (node.data.kind === 'material_constant') {
+    const constantCount = allNodes.filter((n) => n.data.kind === 'material_constant').length;
+    return constantCount <= 1;
+  }
+  return false;
 }
 
 function recompile(
@@ -378,11 +610,11 @@ export function materialEditorReducer(
     }
 
     case 'NODES_CHANGE': {
-      // Protect master PBR output node from keyboard deletion.
+      // Protect master PBR output node and sole Material Constant node from keyboard deletion.
       const filteredChanges = action.changes.filter((c) => {
         if (c.type !== 'remove') return true;
         const target = state.nodes.find((n) => n.id === c.id);
-        return target?.data.kind !== 'pbr_output';
+        return target ? !isProtectedNode(target, state.nodes) : true;
       });
       if (filteredChanges.length === 0) return state;
 
@@ -537,6 +769,195 @@ export function materialEditorReducer(
       };
     }
 
+    case 'ADD_CONSTANT_FIELD': {
+      const targetNode = state.nodes.find((n) => n.id === action.nodeId);
+      if (!targetNode || targetNode.data.kind !== 'material_constant') return state;
+      const existingFields = targetNode.data.params.constantFields ?? [];
+      const fieldType = action.fieldType ?? 'float';
+      const baseName = fieldType === 'uint' ? 'texture' : fieldType === 'color3' ? 'color' : 'param';
+      const { id, name } = makeUniqueFieldIdentity(existingFields, baseName);
+      const newField = createDefaultConstantField(id, name, fieldType);
+
+      const nextNodes = state.nodes.map((node) =>
+        node.id === action.nodeId
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                params: cloneParams({
+                  ...node.data.params,
+                  constantFields: [...existingFields, newField],
+                }),
+              },
+            }
+          : node,
+      );
+
+      return {
+        ...state,
+        nodes: nextNodes,
+        compileResult: recompile(state.materialName, nextNodes, state.edges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
+      };
+    }
+
+    case 'UPDATE_CONSTANT_FIELD': {
+      const targetNode = state.nodes.find((n) => n.id === action.nodeId);
+      if (!targetNode || targetNode.data.kind !== 'material_constant') return state;
+      const existingFields = targetNode.data.params.constantFields ?? [];
+      const idx = existingFields.findIndex((f) => f.id === action.fieldId);
+      if (idx === -1) return state;
+
+      const prevField = existingFields[idx];
+      const nextType = action.patch.type ?? prevField.type;
+      const defaultsForType =
+        action.patch.type && action.patch.type !== prevField.type
+          ? createDefaultConstantField(prevField.id, prevField.name, nextType)
+          : null;
+
+      const updatedField: MaterialConstantField = cloneConstantField({
+        ...(defaultsForType ?? {}),
+        ...prevField,
+        ...action.patch,
+        id: prevField.id,
+        type: nextType,
+      });
+
+      const nextFields = existingFields.map((f, i) => (i === idx ? updatedField : f));
+      const nextNodes = state.nodes.map((node) =>
+        node.id === action.nodeId
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                params: cloneParams({
+                  ...node.data.params,
+                  constantFields: nextFields,
+                }),
+              },
+            }
+          : node,
+      );
+
+      let nextEdges = state.edges;
+      if (action.patch.type && action.patch.type !== prevField.type) {
+        const nextSocketType = constantFieldToSocketType(nextType);
+        nextEdges = state.edges
+          .filter((edge) => {
+            if (edge.source !== action.nodeId || edge.sourceHandle !== action.fieldId) return true;
+            const dstNode = nextNodes.find((n) => n.id === edge.target);
+            const dstSocket = dstNode
+              ? getNodeInputs(dstNode.data).find((s) => s.id === edge.targetHandle)
+              : undefined;
+            return dstSocket ? canConnectSocketTypes(nextSocketType, dstSocket.type) : false;
+          })
+          .map((edge) =>
+            edge.source === action.nodeId && edge.sourceHandle === action.fieldId
+              ? {
+                  ...edge,
+                  style: {
+                    ...(edge.style ?? {}),
+                    stroke: SOCKET_COLORS[nextSocketType],
+                    strokeWidth: 2,
+                  },
+                }
+              : edge,
+          );
+      }
+
+      return {
+        ...state,
+        nodes: nextNodes,
+        edges: nextEdges,
+        compileResult: recompile(state.materialName, nextNodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
+      };
+    }
+
+    case 'REMOVE_CONSTANT_FIELD': {
+      const targetNode = state.nodes.find((n) => n.id === action.nodeId);
+      if (!targetNode || targetNode.data.kind !== 'material_constant') return state;
+      const existingFields = targetNode.data.params.constantFields ?? [];
+      const nextFields = existingFields.filter((f) => f.id !== action.fieldId);
+      if (nextFields.length === existingFields.length) return state;
+
+      const nextNodes = state.nodes.map((node) =>
+        node.id === action.nodeId
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                params: cloneParams({
+                  ...node.data.params,
+                  constantFields: nextFields,
+                }),
+              },
+            }
+          : node,
+      );
+      const nextEdges = state.edges.filter(
+        (e) => !(e.source === action.nodeId && e.sourceHandle === action.fieldId),
+      );
+
+      return {
+        ...state,
+        nodes: nextNodes,
+        edges: nextEdges,
+        compileResult: recompile(state.materialName, nextNodes, nextEdges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
+      };
+    }
+
+    case 'REORDER_CONSTANT_FIELD': {
+      const targetNode = state.nodes.find((n) => n.id === action.nodeId);
+      if (!targetNode || targetNode.data.kind !== 'material_constant') return state;
+      const existingFields = targetNode.data.params.constantFields ?? [];
+      const { fromIndex, toIndex } = action;
+      if (
+        fromIndex === toIndex ||
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= existingFields.length ||
+        toIndex >= existingFields.length
+      ) {
+        return state;
+      }
+
+      const nextFields = existingFields.slice();
+      const [moved] = nextFields.splice(fromIndex, 1);
+      nextFields.splice(toIndex, 0, moved);
+
+      const nextNodes = state.nodes.map((node) =>
+        node.id === action.nodeId
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                params: cloneParams({
+                  ...node.data.params,
+                  constantFields: nextFields,
+                }),
+              },
+            }
+          : node,
+      );
+
+      return {
+        ...state,
+        nodes: nextNodes,
+        compileResult: recompile(state.materialName, nextNodes, state.edges),
+        past: pushPast(state.past, takeSnapshot(state)),
+        future: [],
+        dragSnapshot: null,
+      };
+    }
+
     case 'ADD_NODE': {
       const seq = state.nextNodeSeq;
       let id = `n_${action.kind}_${seq}`;
@@ -580,7 +1001,7 @@ export function materialEditorReducer(
 
     case 'DELETE_NODE': {
       const target = state.nodes.find((n) => n.id === action.nodeId);
-      if (!target || target.data.kind === 'pbr_output') return state;
+      if (!target || isProtectedNode(target, state.nodes)) return state;
       const nextNodes = state.nodes.filter((n) => n.id !== action.nodeId);
       const nextEdges = state.edges.filter(
         (e) => e.source !== action.nodeId && e.target !== action.nodeId,
@@ -602,6 +1023,9 @@ export function materialEditorReducer(
       if (!conn.source || !conn.target || !conn.sourceHandle || !conn.targetHandle) {
         return state;
       }
+
+      const promoted = promoteConnectionFromMaterialConstant(state, conn);
+      if (promoted) return promoted;
 
       const id = `e_${conn.source}_${conn.sourceHandle}_${conn.target}_${conn.targetHandle}`;
       const nextEdge = buildFlowEdge(
@@ -639,6 +1063,9 @@ export function materialEditorReducer(
       if (!conn.source || !conn.target || !conn.sourceHandle || !conn.targetHandle) {
         return state;
       }
+
+      const promoted = promoteConnectionFromMaterialConstant(state, conn, action.oldEdge.id);
+      if (promoted) return promoted;
 
       const id = `e_${conn.source}_${conn.sourceHandle}_${conn.target}_${conn.targetHandle}`;
       const nextEdge = buildFlowEdge(

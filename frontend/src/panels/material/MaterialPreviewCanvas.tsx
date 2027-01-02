@@ -504,8 +504,10 @@ export const MaterialPreviewCanvas: React.FC<MaterialPreviewCanvasProps> = ({
           ctx.uniform1f(loc, binding.value);
         } else if (binding.type === 'vec2') {
           ctx.uniform2f(loc, binding.value[0], binding.value[1]);
-        } else {
+        } else if (binding.type === 'vec3') {
           ctx.uniform3f(loc, binding.value[0], binding.value[1], binding.value[2]);
+        } else {
+          ctx.uniform4f(loc, binding.value[0], binding.value[1], binding.value[2], binding.value[3]);
         }
       }
 

@@ -1,5 +1,7 @@
 import type {
   CustomHlslInputDef,
+  MaterialConstantField,
+  MaterialConstantFieldType,
   MaterialNode,
   MaterialNodeKind,
   MaterialNodeParams,
@@ -8,6 +10,51 @@ import type {
   SocketDef,
   SocketType,
 } from './types';
+
+export const MATERIAL_CONSTANT_ADD_HANDLE = '__add__' as const;
+
+export const CONSTANT_FIELD_TYPE_LABELS: Record<MaterialConstantFieldType, string> = {
+  float: 'float',
+  float2: 'float2',
+  float3: 'float3',
+  float4: 'float4',
+  color3: 'color3',
+  uint: 'uint',
+};
+
+export function constantFieldToSocketType(type: MaterialConstantFieldType): SocketType {
+  return type === 'color3' ? 'float3' : type;
+}
+
+export function createDefaultConstantField(
+  id: string,
+  name: string,
+  type: MaterialConstantFieldType,
+  overrides?: Partial<MaterialConstantField>,
+): MaterialConstantField {
+  const base: MaterialConstantField = { id, name, type };
+  switch (type) {
+    case 'float':
+      base.scalar = 0.5;
+      break;
+    case 'float2':
+      base.vec2 = [1.0, 1.0];
+      break;
+    case 'float3':
+      base.vec3 = [0.0, 0.0, 0.0];
+      break;
+    case 'float4':
+      base.vec4 = [0.0, 0.0, 0.0, 1.0];
+      break;
+    case 'color3':
+      base.color3 = [0.85, 0.85, 0.9];
+      break;
+    case 'uint':
+      base.uintValue = 0;
+      break;
+  }
+  return { ...base, ...overrides };
+}
 
 export const DEFAULT_CUSTOM_HLSL_INPUTS: ReadonlyArray<CustomHlslInputDef> = [
   { id: 'a', name: 'a', type: 'float3' },
@@ -44,19 +91,20 @@ export const SOCKET_COLORS: Record<SocketType, string> = {
   float2: '#38bdf8',
   float3: '#34d399',
   float4: '#c084fc',
-  texture2d: '#f59e0b',
+  uint: '#fb923c',
+  texture2d: '#eab308',
 };
 
 export const CATEGORY_META: Record<NodeCategory, { label: string; accent: string }> = {
   output: { label: 'Master Output', accent: '#8b5cf6' },
-  parameter: { label: 'Parameters', accent: '#f59e0b' },
+  parameter: { label: 'Constants', accent: '#f59e0b' },
   input: { label: 'Geometry & Scene', accent: '#38bdf8' },
   math: { label: 'Math', accent: '#34d399' },
   utility: { label: 'Utility', accent: '#ec4899' },
 };
 
 export function isNumericSocket(type: SocketType): type is NumericSocketType {
-  return type !== 'texture2d';
+  return type !== 'texture2d' && type !== 'uint';
 }
 
 export function numericDimension(type: NumericSocketType): 1 | 2 | 3 | 4 {
@@ -87,15 +135,30 @@ export function dimensionToNumericType(dim: 1 | 2 | 3 | 4): NumericSocketType {
 
 /**
  * Checks whether a source socket type can legally connect to a target socket type.
- * Numeric sockets can be implicitly broadcast/truncated by the compiler;
- * `texture2d` sockets only connect to `texture2d` sockets.
+ * - Float vector sockets can be implicitly broadcast/truncated by the compiler.
+ * - Bindless `uint` descriptor handles can connect directly to `uint` OR `texture2d` inputs
+ *   (e.g. `Sample Texture2D.tex` or `Bindless Texture2D.index`), while staying isolated from float vectors.
  */
 export function canConnectSocketTypes(source: SocketType, target: SocketType): boolean {
   if (source === target) return true;
+  if (source === 'uint' && target === 'texture2d') return true;
   return isNumericSocket(source) && isNumericSocket(target);
 }
 
 export const NODE_REGISTRY: Record<MaterialNodeKind, NodeDefinition> = {
+  material_constant: {
+    kind: 'material_constant',
+    title: 'Material Constant',
+    category: 'parameter',
+    description:
+      'Unified material constant struct inputs. Connect any input wire to the bottom "+" socket to expose a new constant field.',
+    inputs: [],
+    outputs: [],
+    defaultParams: () => ({
+      constantFields: [],
+    }),
+  },
+
   pbr_output: {
     kind: 'pbr_output',
     title: 'PBR Surface Output',
@@ -119,47 +182,57 @@ export const NODE_REGISTRY: Record<MaterialNodeKind, NodeDefinition> = {
     kind: 'param_scalar',
     title: 'Scalar',
     category: 'parameter',
-    description: 'Exposed float material constant parameter.',
+    description: 'Inline float constant embedded directly in shader code (not in Material Constant struct).',
     inputs: [],
     outputs: [{ id: 'out', label: 'Value', type: 'float' }],
-    defaultParams: () => ({ paramName: 'scalar_param', scalar: 0.5 }),
+    defaultParams: () => ({ paramName: 'scalar_const', scalar: 0.5 }),
   },
 
   param_vec2: {
     kind: 'param_vec2',
     title: 'Vec2',
     category: 'parameter',
-    description: 'Exposed float2 material constant parameter.',
+    description: 'Inline float2 constant embedded directly in shader code (not in Material Constant struct).',
     inputs: [],
     outputs: [{ id: 'out', label: 'XY', type: 'float2' }],
-    defaultParams: () => ({ paramName: 'uv_tiling', vec2: [1.0, 1.0] }),
+    defaultParams: () => ({ paramName: 'vec2_const', vec2: [1.0, 1.0] }),
   },
 
   param_vec3: {
     kind: 'param_vec3',
     title: 'Vec3',
     category: 'parameter',
-    description: 'Exposed float3 material constant parameter.',
+    description: 'Inline float3 constant embedded directly in shader code (not in Material Constant struct).',
     inputs: [],
     outputs: [{ id: 'out', label: 'XYZ', type: 'float3' }],
-    defaultParams: () => ({ paramName: 'vec3_param', vec3: [0.0, 0.0, 0.0] }),
+    defaultParams: () => ({ paramName: 'vec3_const', vec3: [0.0, 0.0, 0.0] }),
   },
 
   param_color3: {
     kind: 'param_color3',
     title: 'Color3',
     category: 'parameter',
-    description: 'Exposed RGB color material constant parameter.',
+    description: 'Inline RGB float3 constant embedded directly in shader code (not in Material Constant struct).',
     inputs: [],
     outputs: [{ id: 'out', label: 'RGB', type: 'float3' }],
-    defaultParams: () => ({ paramName: 'base_color', color3: [0.85, 0.85, 0.88] }),
+    defaultParams: () => ({ paramName: 'color_const', color3: [0.85, 0.85, 0.88] }),
+  },
+
+  param_uint: {
+    kind: 'param_uint',
+    title: 'Uint',
+    category: 'parameter',
+    description: 'Inline uint literal embedded directly in shader code (e.g. fixed descriptor index).',
+    inputs: [],
+    outputs: [{ id: 'out', label: 'Uint', type: 'uint' }],
+    defaultParams: () => ({ paramName: 'uint_const', uintValue: 0 }),
   },
 
   param_texture2d: {
     kind: 'param_texture2d',
-    title: 'Texture2D',
+    title: 'Texture2D (Inline)',
     category: 'parameter',
-    description: 'Bindless uint texture descriptor sampled via ResourceDescriptorHeap & context.sample_texture.',
+    description: 'Legacy inline texture node. Prefer Material Constant (uint) -> Bindless Texture2D -> Sample Texture2D.',
     inputs: [{ id: 'uv', label: 'UV', type: 'float2' }],
     outputs: [
       { id: 'rgb', label: 'RGB', type: 'float3' },
@@ -168,8 +241,21 @@ export const NODE_REGISTRY: Record<MaterialNodeKind, NodeDefinition> = {
       { id: 'tex', label: 'Tex', type: 'texture2d' },
     ],
     defaultParams: () => ({
-      paramName: 'albedo_texture',
+      paramName: 'inline_texture',
       sampler: 'linear_repeat',
+      fallbackColor: [1.0, 1.0, 1.0, 1.0],
+    }),
+  },
+
+  bindless_texture2d: {
+    kind: 'bindless_texture2d',
+    title: 'Bindless Texture2D',
+    category: 'utility',
+    description:
+      'Resolves a bindless uint descriptor handle via ResourceDescriptorHeap[index] into a Texture2D for sampling.',
+    inputs: [{ id: 'index', label: 'Handle (uint)', type: 'uint', defaultValue: 0 }],
+    outputs: [{ id: 'tex', label: 'Texture2D', type: 'texture2d' }],
+    defaultParams: () => ({
       fallbackColor: [1.0, 1.0, 1.0, 1.0],
     }),
   },
@@ -178,7 +264,7 @@ export const NODE_REGISTRY: Record<MaterialNodeKind, NodeDefinition> = {
     kind: 'sample_texture2d',
     title: 'Sample Texture2D',
     category: 'utility',
-    description: 'Samples a texture2d socket at a custom UV coordinate.',
+    description: 'Samples a Texture2D or bindless uint handle at a custom UV coordinate.',
     inputs: [
       { id: 'tex', label: 'Tex', type: 'texture2d' },
       { id: 'uv', label: 'UV', type: 'float2' },
@@ -492,11 +578,19 @@ export function getNodeInputs(node: Pick<MaterialNode, 'kind' | 'params'>): Sock
 }
 
 export function getNodeOutputs(node: Pick<MaterialNode, 'kind' | 'params'>): SocketDef[] {
-  if (node.kind !== 'custom_hlsl') {
-    return NODE_REGISTRY[node.kind].outputs;
+  if (node.kind === 'material_constant') {
+    const fields = node.params.constantFields ?? [];
+    return fields.map((field) => ({
+      id: field.id,
+      label: field.name.trim() || field.id,
+      type: constantFieldToSocketType(field.type),
+    }));
   }
-  const outType: NumericSocketType = node.params.customOutputType ?? 'float3';
-  return [{ id: 'out', label: 'Out', type: outType }];
+  if (node.kind === 'custom_hlsl') {
+    const outType: NumericSocketType = node.params.customOutputType ?? 'float3';
+    return [{ id: 'out', label: 'Out', type: outType }];
+  }
+  return NODE_REGISTRY[node.kind].outputs;
 }
 
 export function createMaterialNode(
@@ -516,6 +610,31 @@ export function createMaterialNode(
       ...paramOverrides,
       ...(paramOverrides?.customInputs
         ? { customInputs: paramOverrides.customInputs.map((pin) => ({ ...pin })) }
+        : {}),
+      ...(paramOverrides?.constantFields
+        ? {
+            constantFields: paramOverrides.constantFields.map((field) => ({
+              ...field,
+              ...(field.vec2 ? { vec2: [field.vec2[0], field.vec2[1]] } : {}),
+              ...(field.vec3 ? { vec3: [field.vec3[0], field.vec3[1], field.vec3[2]] } : {}),
+              ...(field.vec4
+                ? { vec4: [field.vec4[0], field.vec4[1], field.vec4[2], field.vec4[3]] }
+                : {}),
+              ...(field.color3
+                ? { color3: [field.color3[0], field.color3[1], field.color3[2]] }
+                : {}),
+              ...(field.fallbackColor
+                ? {
+                    fallbackColor: [
+                      field.fallbackColor[0],
+                      field.fallbackColor[1],
+                      field.fallbackColor[2],
+                      field.fallbackColor[3],
+                    ],
+                  }
+                : {}),
+            })),
+          }
         : {}),
     },
   };

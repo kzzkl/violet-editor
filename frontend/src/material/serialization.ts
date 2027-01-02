@@ -2,6 +2,8 @@ import { NODE_REGISTRY } from './nodeRegistry';
 import type {
   CustomHlslInputDef,
   CustomHlslPinId,
+  MaterialConstantField,
+  MaterialConstantFieldType,
   MaterialEdge,
   MaterialGraph,
   MaterialNode,
@@ -13,7 +15,7 @@ import type {
 
 export const VMAT_FORMAT = 'violet-material-graph' as const;
 export const VMAT_VERSION = 1 as const;
-export const VMAT_STORAGE_KEY = 'violet-editor.material-graph.v1' as const;
+export const VMAT_STORAGE_KEY = 'violet-editor.material-graph.v4' as const;
 
 export interface VmatDocumentV1 {
   format: typeof VMAT_FORMAT;
@@ -43,6 +45,15 @@ const VALID_NUMERIC_TYPES = new Set<NumericSocketType>([
 
 const VALID_CUSTOM_PIN_IDS = new Set<CustomHlslPinId>(['a', 'b', 'c', 'd']);
 
+const VALID_CONSTANT_FIELD_TYPES = new Set<MaterialConstantFieldType>([
+  'float',
+  'float2',
+  'float3',
+  'float4',
+  'color3',
+  'uint',
+]);
+
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
@@ -66,6 +77,7 @@ function cloneNodeParams(params: MaterialNodeParams): MaterialNodeParams {
   const out: MaterialNodeParams = {};
   if (params.paramName !== undefined) out.paramName = params.paramName;
   if (params.scalar !== undefined) out.scalar = params.scalar;
+  if (params.uintValue !== undefined) out.uintValue = params.uintValue;
   if (params.vec2 !== undefined) out.vec2 = [params.vec2[0], params.vec2[1]];
   if (params.vec3 !== undefined) out.vec3 = [params.vec3[0], params.vec3[1], params.vec3[2]];
   if (params.color3 !== undefined) {
@@ -94,6 +106,35 @@ function cloneNodeParams(params: MaterialNodeParams): MaterialNodeParams {
   if (params.customOutputType !== undefined) out.customOutputType = params.customOutputType;
   if (params.customInputs !== undefined) {
     out.customInputs = params.customInputs.map((pin) => ({ ...pin }));
+  }
+  if (params.constantFields !== undefined) {
+    out.constantFields = params.constantFields.map((field) => ({
+      id: field.id,
+      name: field.name,
+      type: field.type,
+      ...(field.scalar !== undefined ? { scalar: field.scalar } : {}),
+      ...(field.uintValue !== undefined ? { uintValue: field.uintValue } : {}),
+      ...(field.vec2 !== undefined ? { vec2: [field.vec2[0], field.vec2[1]] } : {}),
+      ...(field.vec3 !== undefined
+        ? { vec3: [field.vec3[0], field.vec3[1], field.vec3[2]] }
+        : {}),
+      ...(field.vec4 !== undefined
+        ? { vec4: [field.vec4[0], field.vec4[1], field.vec4[2], field.vec4[3]] }
+        : {}),
+      ...(field.color3 !== undefined
+        ? { color3: [field.color3[0], field.color3[1], field.color3[2]] }
+        : {}),
+      ...(field.fallbackColor !== undefined
+        ? {
+            fallbackColor: [
+              field.fallbackColor[0],
+              field.fallbackColor[1],
+              field.fallbackColor[2],
+              field.fallbackColor[3],
+            ],
+          }
+        : {}),
+    }));
   }
   return out;
 }
@@ -131,7 +172,7 @@ function validateNodeParams(
     if (err) return { ok: false, error: err };
   }
 
-  for (const key of ['scalar', 'a', 'b', 't', 'min', 'max', 'power', 'strength'] as const) {
+  for (const key of ['scalar', 'uintValue', 'a', 'b', 't', 'min', 'max', 'power', 'strength'] as const) {
     const val = raw[key];
     if (val === undefined) continue;
     if (!isFiniteNumber(val)) {
@@ -251,6 +292,126 @@ function validateNodeParams(
       });
     }
     out.customInputs = parsedInputs;
+  }
+
+  if (raw.constantFields !== undefined) {
+    if (!Array.isArray(raw.constantFields)) {
+      return { ok: false, error: `Node "${nodeId}" param "constantFields" must be an array.` };
+    }
+    const parsedFields: MaterialConstantField[] = [];
+    const seenIds = new Set<string>();
+    for (let i = 0; i < raw.constantFields.length; i += 1) {
+      const entry = raw.constantFields[i];
+      if (!isRecord(entry)) {
+        return { ok: false, error: `Node "${nodeId}" constantFields[${i}] must be an object.` };
+      }
+      if (typeof entry.id !== 'string' || entry.id.trim().length === 0) {
+        return {
+          ok: false,
+          error: `Node "${nodeId}" constantFields[${i}].id must be a non-empty string.`,
+        };
+      }
+      if (seenIds.has(entry.id)) {
+        return {
+          ok: false,
+          error: `Node "${nodeId}" constantFields contains duplicate id "${entry.id}".`,
+        };
+      }
+      seenIds.add(entry.id);
+      if (typeof entry.name !== 'string') {
+        return {
+          ok: false,
+          error: `Node "${nodeId}" constantFields[${i}].name must be a string.`,
+        };
+      }
+      // Backward-compatible migration: legacy constantFields with type "texture2d" map to "uint".
+      const normalizedType = entry.type === 'texture2d' ? 'uint' : entry.type;
+      if (
+        typeof normalizedType !== 'string' ||
+        !VALID_CONSTANT_FIELD_TYPES.has(normalizedType as MaterialConstantFieldType)
+      ) {
+        return {
+          ok: false,
+          error: `Node "${nodeId}" constantFields[${i}] has invalid type "${String(entry.type)}".`,
+        };
+      }
+
+      const field: MaterialConstantField = {
+        id: entry.id,
+        name: entry.name,
+        type: normalizedType as MaterialConstantFieldType,
+      };
+      if (entry.scalar !== undefined) {
+        if (!isFiniteNumber(entry.scalar)) {
+          return {
+            ok: false,
+            error: `Node "${nodeId}" constantFields[${i}].scalar must be a finite number.`,
+          };
+        }
+        field.scalar = entry.scalar;
+      }
+      if (entry.uintValue !== undefined) {
+        if (!isFiniteNumber(entry.uintValue)) {
+          return {
+            ok: false,
+            error: `Node "${nodeId}" constantFields[${i}].uintValue must be a finite number.`,
+          };
+        }
+        field.uintValue = Math.max(0, Math.floor(entry.uintValue));
+      }
+      if (entry.vec2 !== undefined) {
+        if (!isNumberTuple(entry.vec2, 2)) {
+          return {
+            ok: false,
+            error: `Node "${nodeId}" constantFields[${i}].vec2 must be a 2-number tuple.`,
+          };
+        }
+        field.vec2 = [entry.vec2[0], entry.vec2[1]];
+      }
+      if (entry.vec3 !== undefined) {
+        if (!isNumberTuple(entry.vec3, 3)) {
+          return {
+            ok: false,
+            error: `Node "${nodeId}" constantFields[${i}].vec3 must be a 3-number tuple.`,
+          };
+        }
+        field.vec3 = [entry.vec3[0], entry.vec3[1], entry.vec3[2]];
+      }
+      if (entry.vec4 !== undefined) {
+        if (!isNumberTuple(entry.vec4, 4)) {
+          return {
+            ok: false,
+            error: `Node "${nodeId}" constantFields[${i}].vec4 must be a 4-number tuple.`,
+          };
+        }
+        field.vec4 = [entry.vec4[0], entry.vec4[1], entry.vec4[2], entry.vec4[3]];
+      }
+      if (entry.color3 !== undefined) {
+        if (!isNumberTuple(entry.color3, 3)) {
+          return {
+            ok: false,
+            error: `Node "${nodeId}" constantFields[${i}].color3 must be a 3-number tuple.`,
+          };
+        }
+        field.color3 = [entry.color3[0], entry.color3[1], entry.color3[2]];
+      }
+      if (entry.fallbackColor !== undefined) {
+        if (!isNumberTuple(entry.fallbackColor, 4)) {
+          return {
+            ok: false,
+            error: `Node "${nodeId}" constantFields[${i}].fallbackColor must be a 4-number RGBA tuple.`,
+          };
+        }
+        field.fallbackColor = [
+          entry.fallbackColor[0],
+          entry.fallbackColor[1],
+          entry.fallbackColor[2],
+          entry.fallbackColor[3],
+        ];
+      }
+      parsedFields.push(field);
+    }
+    out.constantFields = parsedFields;
   }
 
   return { ok: true, params: out };

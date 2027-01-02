@@ -12,11 +12,14 @@ import {
 } from '@/material/nodeRegistry';
 import type {
   CustomHlslInputDef,
+  MaterialNodeKind,
   MaterialNodeParams,
   NumericSocketType,
   SamplerPreset,
   SocketType,
 } from '@/material/types';
+import { InlineRenameLabel } from './InlineRenameLabel';
+import { MaterialConstantNode } from './MaterialConstantNode';
 import type { MaterialFlowNodeType } from './materialFlowState';
 import { useMaterialNodeContext } from './MaterialNodeContext';
 
@@ -25,8 +28,42 @@ const SOCKET_SHORT_LABEL: Record<SocketType, string> = {
   float2: 'f2',
   float3: 'f3',
   float4: 'f4',
+  uint: 'u32',
   texture2d: 'tex',
 };
+
+const PARAM_TYPE_BADGE: Partial<Record<MaterialNodeKind, string>> = {
+  param_scalar: 'const float',
+  param_vec2: 'const float2',
+  param_vec3: 'const float3',
+  param_color3: 'const color3',
+  param_uint: 'const uint',
+  param_texture2d: 'inline tex',
+};
+
+const FALLBACK_PRESETS: Array<{
+  id: string;
+  label: string;
+  rgba: [number, number, number, number];
+}> = [
+  { id: 'white', label: 'Fallback: White (1,1,1,1)', rgba: [1.0, 1.0, 1.0, 1.0] },
+  { id: 'normal', label: 'Fallback: Flat Normal', rgba: [0.5, 0.5, 1.0, 1.0] },
+  { id: 'black', label: 'Fallback: Black (0,0,0,1)', rgba: [0.0, 0.0, 0.0, 1.0] },
+];
+
+function matchFallbackPreset(rgba: [number, number, number, number] | undefined): string {
+  if (!rgba) return 'white';
+  for (const preset of FALLBACK_PRESETS) {
+    if (
+      Math.abs(rgba[0] - preset.rgba[0]) < 0.02 &&
+      Math.abs(rgba[1] - preset.rgba[1]) < 0.02 &&
+      Math.abs(rgba[2] - preset.rgba[2]) < 0.02
+    ) {
+      return preset.id;
+    }
+  }
+  return 'custom';
+}
 
 const SAMPLER_OPTIONS: Array<{ value: SamplerPreset; label: string }> = [
   { value: 'linear_repeat', label: 'Linear Repeat' },
@@ -49,14 +86,29 @@ const MaterialFlowNodeComponent: React.FC<NodeProps<MaterialFlowNodeType>> = ({
 }) => {
   const { prunedNodeIds, errorNodeIds, onUpdateParams, onDeleteNode, onDisconnectInput } =
     useMaterialNodeContext();
+
+  const hasError = errorNodeIds.has(id);
+
+  // Unified ComfyUI-style Material Constant input bar
+  if (data.kind === 'material_constant') {
+    return (
+      <MaterialConstantNode
+        id={id}
+        fields={data.params.constantFields ?? []}
+        selected={Boolean(selected)}
+        hasError={hasError}
+      />
+    );
+  }
+
   const def = getNodeDefinition(data.kind);
   const inputs = getNodeInputs(data);
   const outputs = getNodeOutputs(data);
   const category = CATEGORY_META[def.category];
   const isOutput = data.kind === 'pbr_output';
   const isCustomHlsl = data.kind === 'custom_hlsl';
+  const paramTypeBadge = PARAM_TYPE_BADGE[data.kind];
   const isPruned = prunedNodeIds.has(id);
-  const hasError = errorNodeIds.has(id);
 
   const update = (patch: Partial<MaterialNodeParams>) => {
     onUpdateParams(id, patch);
@@ -67,110 +119,107 @@ const MaterialFlowNodeComponent: React.FC<NodeProps<MaterialFlowNodeType>> = ({
     switch (data.kind) {
       case 'param_scalar':
         return (
-          <div className="space-y-1.5">
-            <input
-              type="text"
-              value={p.paramName ?? ''}
-              onChange={(e) => update({ paramName: e.target.value })}
-              placeholder="param_name"
-              className="w-full h-5 px-1.5 rounded bg-[#111116] border border-zinc-700/80 text-[10px] font-mono text-zinc-200 outline-none focus:border-violet-500"
-            />
-            <DragNumberInput
-              value={p.scalar ?? 0.5}
-              step={0.02}
-              onChange={(v) => update({ scalar: v })}
-            />
-          </div>
+          <DragNumberInput
+            value={p.scalar ?? 0.5}
+            step={0.02}
+            onChange={(v) => update({ scalar: v })}
+          />
         );
 
       case 'param_vec2': {
         const v2 = p.vec2 ?? [1.0, 1.0];
         return (
-          <div className="space-y-1.5">
-            <input
-              type="text"
-              value={p.paramName ?? ''}
-              onChange={(e) => update({ paramName: e.target.value })}
-              placeholder="param_name"
-              className="w-full h-5 px-1.5 rounded bg-[#111116] border border-zinc-700/80 text-[10px] font-mono text-zinc-200 outline-none focus:border-violet-500"
+          <div className="grid grid-cols-2 gap-1">
+            <DragNumberInput
+              prefix="X"
+              prefixColor="text-rose-400"
+              value={v2[0]}
+              step={0.05}
+              onChange={(v) => update({ vec2: [v, v2[1]] })}
             />
-            <div className="grid grid-cols-2 gap-1">
-              <DragNumberInput
-                prefix="X"
-                prefixColor="text-rose-400"
-                value={v2[0]}
-                step={0.05}
-                onChange={(v) => update({ vec2: [v, v2[1]] })}
-              />
-              <DragNumberInput
-                prefix="Y"
-                prefixColor="text-emerald-400"
-                value={v2[1]}
-                step={0.05}
-                onChange={(v) => update({ vec2: [v2[0], v] })}
-              />
-            </div>
+            <DragNumberInput
+              prefix="Y"
+              prefixColor="text-emerald-400"
+              value={v2[1]}
+              step={0.05}
+              onChange={(v) => update({ vec2: [v2[0], v] })}
+            />
           </div>
         );
       }
 
       case 'param_vec3':
         return (
-          <div className="space-y-1.5">
-            <input
-              type="text"
-              value={p.paramName ?? ''}
-              onChange={(e) => update({ paramName: e.target.value })}
-              placeholder="param_name"
-              className="w-full h-5 px-1.5 rounded bg-[#111116] border border-zinc-700/80 text-[10px] font-mono text-zinc-200 outline-none focus:border-violet-500"
-            />
-            <Vec3Input
-              value={p.vec3 ?? [0, 0, 0]}
-              step={0.05}
-              onChange={(v) => update({ vec3: v })}
-            />
-          </div>
+          <Vec3Input
+            value={p.vec3 ?? [0, 0, 0]}
+            step={0.05}
+            onChange={(v) => update({ vec3: v })}
+          />
         );
 
       case 'param_color3':
         return (
-          <div className="space-y-1.5">
-            <input
-              type="text"
-              value={p.paramName ?? ''}
-              onChange={(e) => update({ paramName: e.target.value })}
-              placeholder="param_name"
-              className="w-full h-5 px-1.5 rounded bg-[#111116] border border-zinc-700/80 text-[10px] font-mono text-zinc-200 outline-none focus:border-violet-500"
-            />
-            <Color3Input
-              value={p.color3 ?? [1, 1, 1]}
-              onChange={(v) => update({ color3: v })}
-            />
+          <Color3Input
+            value={p.color3 ?? [1, 1, 1]}
+            onChange={(v) => update({ color3: v })}
+          />
+        );
+
+      case 'param_uint':
+        return (
+          <DragNumberInput
+            prefix="u32"
+            prefixColor="text-orange-400"
+            value={p.uintValue ?? 0}
+            min={0}
+            step={1}
+            integer
+            onChange={(v) => update({ uintValue: Math.max(0, Math.floor(v)) })}
+          />
+        );
+
+      case 'bindless_texture2d': {
+        const currentPreset = matchFallbackPreset(p.fallbackColor);
+        return (
+          <div className="space-y-1">
+            <div className="text-[9px] font-mono text-amber-300/80 px-1.5 py-0.5 rounded bg-[#111116] border border-zinc-800 truncate">
+              ResourceDescriptorHeap[handle]
+            </div>
+            <select
+              value={currentPreset}
+              aria-label="Fallback texture color when handle is 0"
+              onChange={(e) => {
+                const chosen = FALLBACK_PRESETS.find((item) => item.id === e.target.value);
+                if (chosen) {
+                  update({ fallbackColor: [...chosen.rgba] });
+                }
+              }}
+              className="w-full h-5 px-1 rounded bg-[#111116] border border-zinc-700/80 text-[10px] text-zinc-300 outline-none focus:border-violet-500"
+            >
+              {FALLBACK_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+              {currentPreset === 'custom' && <option value="custom">Fallback: Custom</option>}
+            </select>
           </div>
         );
+      }
 
       case 'param_texture2d':
         return (
-          <div className="space-y-1.5">
-            <input
-              type="text"
-              value={p.paramName ?? ''}
-              onChange={(e) => update({ paramName: e.target.value })}
-              placeholder="texture_param"
-              className="w-full h-5 px-1.5 rounded bg-[#111116] border border-zinc-700/80 text-[10px] font-mono text-amber-200 outline-none focus:border-amber-500"
-            />
-            <select
-              value={p.sampler ?? 'linear_repeat'}
-              onChange={(e) => update({ sampler: e.target.value as SamplerPreset })}
-              className="w-full h-5 px-1 rounded bg-[#111116] border border-zinc-700/80 text-[10px] text-zinc-300 outline-none focus:border-violet-500"
-            >
-              {SAMPLER_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            value={p.sampler ?? 'linear_repeat'}
+            onChange={(e) => update({ sampler: e.target.value as SamplerPreset })}
+            className="w-full h-5 px-1 rounded bg-[#111116] border border-zinc-700/80 text-[10px] text-zinc-300 outline-none focus:border-violet-500"
+          >
+            {SAMPLER_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         );
 
       case 'sample_texture2d':
@@ -265,15 +314,10 @@ const MaterialFlowNodeComponent: React.FC<NodeProps<MaterialFlowNodeType>> = ({
 
         return (
           <div className="space-y-1.5">
-            <div className="grid grid-cols-[1fr_72px] gap-1">
-              <input
-                type="text"
-                value={p.customFnName ?? 'custom_expr'}
-                onChange={(e) => update({ customFnName: e.target.value })}
-                placeholder="fn_name"
-                aria-label="Custom HLSL function name"
-                className="h-5 px-1.5 rounded bg-[#111116] border border-zinc-700/80 text-[10px] font-mono text-pink-200 outline-none focus:border-violet-500"
-              />
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[9px] font-mono uppercase tracking-wider text-zinc-500">
+                Return Type
+              </span>
               <select
                 value={p.customOutputType ?? 'float3'}
                 onChange={(e) =>
@@ -352,19 +396,45 @@ const MaterialFlowNodeComponent: React.FC<NodeProps<MaterialFlowNodeType>> = ({
             : 'border-zinc-700/80'
       } ${isPruned && !isOutput ? 'opacity-60' : 'opacity-100'}`}
     >
-      {/* Node Header */}
+      {/* Node Header: variable name in title slot + small type badge for parameter/custom nodes */}
       <div
-        className="flex items-center justify-between px-2 py-1 rounded-t-md border-b border-zinc-800/90"
+        className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-t-md border-b border-zinc-800/90"
         style={{
           background: `linear-gradient(90deg, ${category.accent}33 0%, #20202a 100%)`,
         }}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-baseline gap-1.5 min-w-0">
           <span
-            className="w-2 h-2 rounded-full shrink-0"
+            className="w-2 h-2 rounded-full shrink-0 self-center"
             style={{ backgroundColor: category.accent }}
           />
-          <span className="text-[11px] font-semibold truncate">{def.title}</span>
+          {paramTypeBadge ? (
+            <>
+              <InlineRenameLabel
+                value={data.params.paramName ?? ''}
+                placeholder={def.title.toLowerCase()}
+                ariaLabel={`Rename ${def.title} variable`}
+                onCommit={(nextName) => update({ paramName: nextName })}
+              />
+              <span className="text-[9px] font-mono text-zinc-400 shrink-0">
+                {paramTypeBadge}
+              </span>
+            </>
+          ) : isCustomHlsl ? (
+            <>
+              <InlineRenameLabel
+                value={data.params.customFnName ?? 'custom_expr'}
+                placeholder="custom_expr"
+                ariaLabel="Rename Custom HLSL function"
+                onCommit={(nextName) => update({ customFnName: nextName })}
+              />
+              <span className="text-[9px] font-mono text-zinc-400 shrink-0">
+                hlsl · {data.params.customOutputType ?? 'float3'}
+              </span>
+            </>
+          ) : (
+            <span className="text-[11px] font-semibold truncate">{def.title}</span>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -424,7 +494,7 @@ const MaterialFlowNodeComponent: React.FC<NodeProps<MaterialFlowNodeType>> = ({
                       />
                       <span className="text-zinc-300 truncate">{inp.label}</span>
                       <span className="text-[9px] font-mono text-zinc-500">
-                        {SOCKET_SHORT_LABEL[inp.type]}
+                        {inp.type === 'texture2d' ? 'tex/u32' : SOCKET_SHORT_LABEL[inp.type]}
                       </span>
                     </>
                   )}
