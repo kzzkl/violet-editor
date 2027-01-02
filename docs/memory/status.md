@@ -2,7 +2,7 @@
 
 > **Purpose**: Single live handoff snapshot for every AI session. Read this first at session start and update it before session closeout. Keep the session log capped at the 10 most recent entries.
 
-- **Last Updated**: 2026-12-31
+- **Last Updated**: 2027-01-02
 - **Current Phase**: Phase 0 Complete → Active Track: **Track A** (`FE-1`–`FE-7` complete; `FE-8` & `FE-Audit` remaining)
 - **Engine Submodule Commit**: `external/violet-engine @ d9e61f415d4c66f1a634c0873a7ed0b86da40e22`
 - **Active Branch**: `main`
@@ -37,10 +37,10 @@ Legend: `Skeleton` = compiles/stubbed | `Mock` = works against mock data | `Part
 | Command Palette & History | `frontend/src/commands/`, `frontend/src/layout/CommandPalette.tsx`, `frontend/src/panels/HistoryPanel.tsx` | `Live` | `FE-3` live: `Ctrl+K` / `Ctrl+Shift+P` fuzzy command palette, editable-target-safe global shortcuts, 3 Dockview layout presets, Window panel menu, bounded Undo/Redo `useHistoryStore` wired to entity/renderer/layout actions |
 | Hierarchy & Inspector | `frontend/src/hierarchy/`, `frontend/src/components/controls/`, `frontend/src/panels/{Hierarchy,Inspector}Panel.tsx` | `Live` | `FE-6` live: fuzzy search, component tag filters, Expand/Collapse All, mock scene CRUD + `.scene.json` export, `Ctrl+Click` multi-select diff & batch edit, `texture`/`bitmask`/`curve` controls + reset-to-default, automated `scripts/check_rpc_contract.mjs` gate |
 | Struct Layout Inspector | `frontend/src/structLayout/`, `frontend/src/panels/StructLayoutPanel.tsx` | `Live` | `FE-7` live: `hlsl_byte_address` / `hlsl_cbuffer` / `cpp_msvc` alignment engines, 16-byte memory row visualizer, ABI mismatch detector, Auto-Pack optimizer, bidirectional HLSL/C++ parser & `static_assert` codegen, decoupled `externalLink` pub/sub bridge |
-| Material Graph Editor | `frontend/src/material/`, `frontend/src/panels/MaterialEditorPanel.tsx` | `Live` | `FE-1` + `FE-2` + UX polish live: 28-node `@xyflow/react` graph, nearest-Bezier edge picking & hover, right-click/`Space` categorized Quick Add, collapsible & resizable right-edge tabs (`Preview`/`Code`/`Layout`/`Split`) + persisted `SplitHandle`s, 4 PBR presets, `.vmat.json` I/O, `custom_hlsl`, GLSL ES 3.00 WebGL2 preview, graph Undo/Redo |
+| Material Graph Editor | `frontend/src/material/`, `frontend/src/panels/MaterialEditorPanel.tsx` | `Live` | `FE-1` + `FE-2` + UX & Constant Node refactor live: ComfyUI-style `MaterialConstantNode` (drag-reorderable fields, `+` dynamic slot, `InlineRenameLabel`), bindless `uint` texture workflow (`bindless_texture2d` + `sample_texture2d`), nearest-Bezier edge picking, collapsible right tabs + `SplitHandle`s, 4 PBR presets, `.vmat.json` I/O, `custom_hlsl`, GLSL ES 3.00 WebGL2 preview, graph Undo/Redo |
 | RDG Visualizer | `frontend/src/rdg/`, `frontend/src/panels/RdgGraphPanel.tsx` | `Live` | `FE-4` live: layered topological DAG layout, cycle resilience, upstream/downstream & resource dependency highlighting, Queue/Heatmap modes, Resource Lifetime & Aliasing Lanes view, offline `.rdg.json` import/export |
 | GPU Profiler | `frontend/src/profiler/`, `frontend/src/panels/ProfilerPanel.tsx` | `Live` | `FE-5` live: non-reactive 240-frame `ProfilerRingBuffer` + `profilerStream` (0 per-frame Zustand re-renders), HiDPI Canvas 2D timeline & zoom/pan flamegraph, Pin A/B + Worst Spike compare, Chrome Trace & Violet JSON import/export |
-| Automated Tests | `scripts/verify.ps1`, `scripts/check_rpc_contract.mjs`, `frontend/src/**/__tests__/` | `Partial` | Governance + worktree-safe submodule check + RPC contract drift check + frontend `lint`/`typecheck`/`test` (35 files / 167 Vitest specs)/`build` live; native `CTest` (`N0-1`) & Playwright (`FE-8`) pending |
+| Automated Tests | `scripts/verify.ps1`, `scripts/check_rpc_contract.mjs`, `frontend/src/**/__tests__/` | `Partial` | Governance + worktree-safe submodule check + RPC contract drift check + frontend `lint`/`typecheck`/`test` (35 files / 170 Vitest specs)/`build` live; native `CTest` (`N0-1`) & Playwright (`FE-8`) pending |
 
 ---
 
@@ -53,6 +53,11 @@ Legend: `Skeleton` = compiles/stubbed | `Mock` = works against mock data | `Part
 ---
 
 ## 4. Recent Session Log (Max 10 Entries)
+
+### 2027-01-02 — `Release-Sync` (Material Constant Node Commit, Batch-2 Merge & Push to `origin/main`)
+- **Changed**: Committed Material Editor refactor (`5f6fb32`: ComfyUI-style `MaterialConstantNode`, `InlineRenameLabel`, bindless `uint` → `bindless_texture2d` → `sample_texture2d` workflow, +3 tests); merged `feat/track-a-batch2-integrate` (`FE-3`, `FE-6`, `FE-7`, integration wiring, and RPC drift gate) zero-conflict into `main` (`c92f1f6`); cleaned up merged branch and pushed full Track A (`FE-1`–`FE-7`) to `origin/main`.
+- **Verified**: `scripts/verify.ps1 -Frontend` on merged `main` (`check_rpc_contract.mjs`, `lint`, `typecheck`, 35 files / 170 Vitest specs, `vite build`, governance & clean submodule all `[PASS]`).
+- **Next**: Run `FE-Audit` (`.agents/skills/phase-audit/SKILL.md`) and implement `FE-8` (Playwright E2E smoke gate).
 
 ### 2026-12-31 — `FE-3` + `FE-6` + `FE-7` (Parallel Multi-Agent Batch 2 — Zero Material Editor Overlap)
 - **Changed**: Executed 3 isolated shared-worktree subagents in parallel without touching any Material Editor files (while a concurrent agent edited `frontend/src/material/**` on the main tree), integrated cleanly into an isolated integration worktree with cross-slice wiring:
